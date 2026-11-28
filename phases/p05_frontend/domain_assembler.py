@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from aether_os.core.domain_ir import AetherType
+from aether_os.core.codegen.table_names import resolve_ref
 from aether_os.phases.p04a_backend_codegen.ir_client_fields import is_user_entity
 from aether_os.phases.p05_frontend.dashboard_stats import ensure_real_stats
 from aether_os.core.rulepacks.provenance import record_model_files, write_model_file
@@ -414,7 +415,7 @@ async def assemble_domain_pages(
                 # `password_hash`); its page is the matching template, never model-written (run 33: the model's
                 # Users page had a Create button bound to a form id that did not exist and mapped password ->
                 # password_hash, so no user could be created).
-                write_with_guard_fn(src_dir / "pages" / f"{pascal_name}Page.tsx", _gen_ent_page(ir_entity))
+                write_with_guard_fn(src_dir / "pages" / f"{pascal_name}Page.tsx", _gen_ent_page(ir_entity, domain_ir.entities))
                 return 0, 1
             async with _ir_sem:
                 _llm_code = await write_entity_page_llm(
@@ -427,7 +428,7 @@ async def assemble_domain_pages(
                 write_with_guard_fn(src_dir / "pages" / f"{pascal_name}Page.tsx", _llm_code)
                 record_model_files(src_dir.parent, [f"src/pages/{pascal_name}Page.tsx"])
                 return 1, 0
-            write_with_guard_fn(src_dir / "pages" / f"{pascal_name}Page.tsx", _gen_ent_page(ir_entity))
+            write_with_guard_fn(src_dir / "pages" / f"{pascal_name}Page.tsx", _gen_ent_page(ir_entity, domain_ir.entities))
             return 0, 1
 
         _ir_results = await asyncio.gather(*[_write_ir_entity(e) for e in domain_ir.entities])
@@ -457,13 +458,12 @@ async def assemble_domain_pages(
             try:
 
                 # the referenced entity's real table, not a guess: MembershipPlan is `membership_plans`, not `membershipplans`
-                _table_of = {e.name.lower(): e.table for e in (domain_ir.entities or []) if getattr(e, "table", "")}
                 for ir_ent in (domain_ir.entities or []):
                     for ir_field in ir_ent.fields:
                         if ir_field.type == AetherType.FK and ir_field.ref_entity:
-                            ref_lower = ir_field.ref_entity.lower()
+                            _hit = resolve_ref(domain_ir.entities, ir_field.ref_entity)
                             _global_fk_refs[ir_field.name] = {
-                                "endpoint": f"/api/{_table_of.get(ref_lower) or pluralise_fn(ref_lower)}",
+                                "endpoint": f"/api/{(_hit and _hit[1]) or pluralise_fn(ir_field.ref_entity.lower())}",
                                 "label_key": getattr(ir_field, "display_field", None) or "name",
                             }
             except Exception as _fk_exc:

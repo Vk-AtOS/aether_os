@@ -118,7 +118,7 @@ def _template_for(rel: str, *, domain_ir: Any, entities: List[dict], route_map: 
         from aether_os.phases.p05_frontend.ir_generators import generate_ir_entity_page
         for ent in domain_ir.entities:
             if ent.name == name:
-                return generate_ir_entity_page(ent)
+                return generate_ir_entity_page(ent, domain_ir.entities)
     from aether_os.phases.p05_frontend.code_writer_parts.part09 import _generate_entity_page
     from aether_os.phases.p05_frontend.scaffold import to_pascal_case
     for ent in entities:

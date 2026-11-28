@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from aether_os.core.domain_ir import DomainIR
+from aether_os.core.codegen.table_names import canonical_refs
 from aether_os.phases.p04a_backend_codegen.pre_gen_validator import coerce_enum_values
 from aether_os.core.domain_knowledge.loader import load_pack
 from aether_os.core.error_registry import ErrorCategory, get_registry
@@ -308,6 +309,8 @@ def run_ir_fastpath(
                 _f.enum_values = coerce_enum_values(_f.enum_values)
         if not _ir.entities:
             return models_code, schemas_code, crud_code, seed_code, entities
+        for _note in canonical_refs(_ir.entities):   # FK refs name the entity's class (its table is looked up)
+            logger.info("[p04a] FK reference normalised: %s", _note)
 
         # Pass domain so money/PHI constraints flow into generated column types.
         models_code = _ir_to_models(_ir, domain=domain, multi_tenancy=multi_tenancy)

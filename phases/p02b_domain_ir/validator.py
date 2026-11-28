@@ -23,6 +23,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set
 
+from aether_os.core.codegen.table_names import resolve_ref
+
 logger = logging.getLogger(__name__)
 
 # SQLAlchemy reserved names that will conflict with ORM internals.
@@ -193,7 +195,6 @@ def validate_domain_ir(ir: dict) -> IRValidationReport:
     report = IRValidationReport(passed=True)
     entities: list = ir.get("entities", [])
     entity_names_raw = _entity_names(ir)
-    entity_names_lower = {n.lower() for n in entity_names_raw}
 
     # D1 — Entity count
     count = len(entities)
@@ -243,11 +244,14 @@ def validate_domain_ir(ir: dict) -> IRValidationReport:
         for f in entity.get("fields", []):
             if str(f.get("type", "")).lower() == "fk":
                 ref = f.get("ref_entity", "")
-                if ref and ref.lower() not in entity_names_lower:
+                # The generators' own lookup (entity name or table, case/underscore-insensitive): what passes here
+                # is exactly what gets a real ForeignKey target table.
+                if ref and resolve_ref(entities, ref) is None:
                     report.add_error(
                         f"D7: '{ename}.{f.get('name','')}' FK references "
-                        f"'{ref}' which does not exist in this IR. "
-                        "Dangling FK will cause SQLAlchemy mapper errors."
+                        f"'{ref}', which is no entity or table in this IR "
+                        f"(entities: {', '.join(sorted(str(e.get('name', '')) for e in entities))}). "
+                        "Its ForeignKey would point at a table that does not exist and the migration would fail."
                     )
 
     # D3 — Required fields on every entity (warnings only)
