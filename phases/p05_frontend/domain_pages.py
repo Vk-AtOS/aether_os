@@ -64,6 +64,9 @@ def _patch_app_tsx(app_tsx: Path, routes: list[tuple[str, str, str]]) -> None:
         logger.warning("domain_pages: App.tsx patch failed: %s", e)
 
 
+_LAYOUT_LOCALS = frozenset({"Layout", "Link", "Outlet", "Icon", "motion", "AnimatePresence"})
+
+
 def _patch_layout_tsx(
     layout_tsx: Path,
     nav_entries: list[tuple[str, str, str]],  # (path, label, icon)
@@ -80,11 +83,16 @@ def _patch_layout_tsx(
             if f" {icon}," not in text and f" {icon} " not in text and f"{{{icon}}}" not in text
         ]
         if icons_to_add and "} from 'lucide-react'" in text:
+            # lucide's "Layout" would clash with this file's Layout component: such icons are imported aliased.
+            ident = {i: f"{i}Icon" if i in _LAYOUT_LOCALS else i for i in icons_to_add}
             text = text.replace(
                 "} from 'lucide-react'",
-                f", {', '.join(icons_to_add)} }} from 'lucide-react'",
+                f", {', '.join(i if ident[i] == i else f'{i} as {ident[i]}' for i in icons_to_add)} }} from 'lucide-react'",
                 1,
             )
+            # The nav renders _ICON_MAP[item.icon]: an icon only imported was never shown.
+            text = re.sub(r"(const _ICON_MAP[^=]*= \{\n)",
+                          lambda m: m.group(1) + "".join(f"  '{i}': {ident[i]},\n" for i in icons_to_add), text, count=1)
 
         # Add entries to SIDEBAR_NAV and BOTTOM_NAV before the closing ]
         for path, label, icon in nav_entries:
@@ -284,3 +292,4 @@ def write_domain_pages(src_dir: Path, domain: str, build_types: List[str]) -> No
             logger.info("domain_pages: wired CommandPalette into App.tsx (%d entities)", len(entity_pages))
     except Exception as e:
         logger.warning("domain_pages: CommandPalette wiring failed: %s", e)
+

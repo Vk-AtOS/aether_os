@@ -256,7 +256,11 @@ def _generate_mobile_first_layout(entities: List[dict], project_name: str) -> st
         route_path = f"/{table.replace('_', '-')}"
         all_nav_items.append(f"  {{ to: '{route_path}' as const, label: '{label}', icon: '{icon}' }},")
 
-    icons_str = ", ".join(sorted(icons_needed | {"Menu", "Moon", "Sun", "X"}))
+    # An entity icon named like a local binding (lucide's "Layout" vs this file's Layout component) is aliased.
+    _local = {"Layout", "Link", "Outlet", "Icon", "motion", "AnimatePresence"}
+    _ident = {i: (f"{i}Icon" if i in _local else i) for i in icons_needed}
+    icons_str = ", ".join(sorted((f"{i} as {_ident[i]}" if i in _local else i)
+                                 for i in icons_needed | {"Menu", "Moon", "Sun", "X"}))
     nav_str = "\n".join(nav_items)
     all_nav_str = "\n".join(all_nav_items)
 
@@ -267,10 +271,11 @@ import {{ useState, useEffect }} from 'react'
 import {{ Link, useRouter, Outlet }} from '@tanstack/react-router'
 import {{ clearToken }} from '../lib/auth'
 import {{ motion, AnimatePresence }} from 'framer-motion'
-import {{ {icons_str} }} from 'lucide-react'
+import {{ {icons_str}, type LucideIcon }} from 'lucide-react'
 
-const _ICON_MAP: Record<string, React.FC<{{size?: number; className?: string}}>> = {{
-  {", ".join(f"'{i}': {i}" for i in sorted(icons_needed))}
+// LucideIcon, not React.FC<{{size?: number}}>: lucide's size prop is number | string, so the FC type never compiled.
+const _ICON_MAP: Record<string, LucideIcon> = {{
+  {", ".join(f"'{i}': {_ident[i]}" for i in sorted(icons_needed))}
 }}
 
 // Bottom tab bar: dashboard + first 3 entities
