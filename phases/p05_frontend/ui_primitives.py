@@ -12,8 +12,10 @@ _H = "import * as React from 'react'\n\n"
 _CN = "const cx = (...a: Array<string | undefined | false>) => a.filter(Boolean).join(' ')\n\n"
 
 
-def _div(name: str, cls: str, tag: str = "div", attrs: str = "HTMLDivElement") -> str:
-    return (f"export const {name} = React.forwardRef<{attrs}, React.HTMLAttributes<{attrs}>>(\n"
+def _div(name: str, cls: str, tag: str = "div", attrs: str = "HTMLDivElement", props: str = "HTMLAttributes") -> str:
+    # props: the React attribute type of the element. <td>/<th> need Td/ThHTMLAttributes: with the generic
+    # HTMLAttributes a model page's <TableCell colSpan={4}> did not type-check (run 0d635629, TeamPage.tsx).
+    return (f"export const {name} = React.forwardRef<{attrs}, React.{props}<{attrs}>>(\n"
             f"  ({{ className, ...props }}, ref) => <{tag} ref={{ref as any}} className={{cx('{cls}', className)}} {{...props}} />\n)\n"
             f"{name}.displayName = '{name}'\n\n")
 
@@ -123,8 +125,8 @@ _TABLE = _H + _CN + (
     + _div("TableBody", "[&_tr:last-child]:border-0", "tbody", "HTMLTableSectionElement")
     + _div("TableFooter", "border-t font-medium", "tfoot", "HTMLTableSectionElement")
     + _div("TableRow", "border-b transition-colors hover:bg-muted", "tr", "HTMLTableRowElement")
-    + _div("TableHead", "h-12 px-4 text-left align-middle font-medium text-muted-foreground", "th", "HTMLTableCellElement")
-    + _div("TableCell", "p-4 align-middle", "td", "HTMLTableCellElement")
+    + _div("TableHead", "h-12 px-4 text-left align-middle font-medium text-muted-foreground", "th", "HTMLTableCellElement", "ThHTMLAttributes")
+    + _div("TableCell", "p-4 align-middle", "td", "HTMLTableCellElement", "TdHTMLAttributes")
     + _div("TableCaption", "mt-4 text-sm text-muted-foreground", "caption", "HTMLTableCaptionElement"))
 
 _SKELETON = _H + _CN + "export function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {\n  return <div className={cx('animate-pulse rounded-md bg-muted', className)} {...props} />\n}\n"
