@@ -318,17 +318,8 @@ def _build_repairs_list(meta: Dict[str, Any]) -> List[str]:
 
 
 def _collect_validator_paths(output_dir: Path) -> List[str]:
-    """Return paths to any auto-generated validator files written during healing.
+    """The bug classes repair learning has learned (their validators run on later builds), so the pipeline can
+    track which patterns have been automated away. Data only: core/repair_learning.read_learned_store."""
+    from aether_os.core.repair_learning import read_learned_store
 
-    The repair_learning module may write .py validator files to
-    core/validators/auto_generated/.  We surface their paths here so the
-    pipeline can track which patterns have been automated away.
-    """
-    try:
-        # Auto-generated validators live in the package, not the output dir
-        from aether_os.core.validators.auto_generated import __file__ as _auto_init
-        auto_dir = Path(_auto_init).parent
-        return [str(p) for p in auto_dir.glob("*.py") if p.name != "__init__.py"]
-    except Exception as exc:
-        logger.debug("s07_healing: could not list auto-generated validators: %s", exc)
-        return []
+    return sorted({str(e["bug_class"]) for e in read_learned_store()})

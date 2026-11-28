@@ -30,3 +30,13 @@ def state_file(relative: str, seed: Path | None = None) -> Path:
         except OSError as exc:
             logger.warning("state_paths: could not seed %s from %s: %s", dest, seed, exc)
     return dest
+
+
+
+def learned_validators_store() -> Path:
+    """The learned-validator catalogue (core/repair_learning): JSON data only, never code (KAN-281).
+
+    The state dir is shared with run dirs and sandboxes, so validators are rebuilt from fixed templates at load
+    time instead of being stored as .py files and imported.
+    """
+    return state_dir() / "knowledge_graph" / "learned_validators.json"
