@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from aether_os.core.codegen.app_shape import PUBLIC_SHAPES, needs_backend, resolve_shape
 from aether_os.core.codegen.entities import normalise_entities, templates_first_enabled
-from aether_os.core.codegen.permissions import generated_roles_py, role_model
+from aether_os.core.codegen.permissions import UnusablePermissions, generated_roles_py, role_model
 from aether_os.core.sandbox.runner import SandboxUnavailable
 from aether_os.phases.base import TaskResult
 from aether_os.core.errors import PipelineBlockedError
@@ -143,15 +143,12 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         data.update({k: _meta[k] for k in ("backend_kind", "backend_skipped_reason", "public_routes")})
         return TaskResult(output_path=str(output_dir), confidence=0.95, confidence_reason=_NO_BACKEND,
                           metadata=_meta, success=True)
-    # KAN-279: one role model for the IR and the fallback CRUD, the roles module and (via data) the frontend.
-    roles_model = role_model(_shape_ir.get("permissions") or [], data.get("permission_model"),
-                             _shape_ir.get("entities") or entities)
-    data["role_model"] = roles_model
-    logger.info("[p04a] role model from %s: roles=%s sign-up role=%s", roles_model["source"], roles_model["roles"],
-                roles_model["default_role"])
-    if app_shape in PUBLIC_SHAPES and multi_tenancy:
-        multi_tenancy = False     # anonymous visitors have no org: tenant scoping would hide every row from them
-        logger.info("[p04a] multi_tenancy off: app_shape=%s serves anonymous visitors", app_shape)
+    if app_shape in PUBLIC_SHAPES and multi_tenancy and access_policy:
+        # p01 turns tenancy off for a public site it may serve anonymously; still on here means a conflict, and the
+        # stricter reading wins: tenant scoping stays, no route is opened to anonymous visitors.
+        logger.warning("[p04a] app_shape=%s with multi_tenancy: public routes refused, every route needs a login",
+                       app_shape)
+        access_policy = {}
 
     # ── Pre-generation architecture checks (before ANY file is written) ────────
     # Catches circular FK refs, implicit unique fields, and reserved names early
@@ -179,6 +176,16 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         raise
     except Exception as _pgv_exc:
         logger.warning("[p04a] pre-gen validator import/run failed (non-fatal): %s", _pgv_exc)
+
+    # KAN-279 (after the pre-gen checks): one role model for both CRUD generators, roles.py and the frontend.
+    try:
+        roles_model = role_model(_shape_ir.get("permissions") or [], data.get("permission_model"),
+                                 _shape_ir.get("entities") or entities)
+    except UnusablePermissions as e:      # never guess access: the stage retry re-asks the model
+        raise PipelineBlockedError(f"P04a: {e}. Fix the spec's permissions (role, entity, actions) and retry.") from e
+    data["role_model"] = roles_model
+    logger.info("[p04a] role model from %s: roles=%s sign-up role=%s", roles_model["source"], roles_model["roles"],
+                roles_model["default_role"])
 
     # ── Step 1: Write fixed template files ────────────────────────────────────
     (src_dir / "__init__.py").write_text("")

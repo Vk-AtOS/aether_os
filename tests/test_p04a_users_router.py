@@ -31,7 +31,7 @@ async def go():
             u = {"Authorization": "Bearer " + r.json()["access_token"]}
             r = await c.get("/api/users?page=1&page_size=1", headers=a)
             out["list"] = [r.status_code, sorted(r.json()), r.json()["page_size"], len(r.json()["items"]), r.json()["total"], "password_hash" in r.text]
-            r = await c.post("/api/users", headers=a, json={"email": "New@X.io", "password": "Passw0rd!xyz", "role": "user", "full_name": "New One"})
+            r = await c.post("/api/users", headers=a, json={"email": "New@X.io", "password": "Passw0rd!xyz", "role": "member", "full_name": "New One"})
             out["create"] = [r.status_code, r.json().get("email"), r.json().get("full_name"), "password_hash" in r.text, "password" in r.json()]
             uid = r.json()["id"]
             out["dup"] = (await c.post("/api/users", headers=a, json={"email": "new@x.io", "password": "Passw0rd!xyz"})).status_code

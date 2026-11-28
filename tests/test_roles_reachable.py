@@ -2,15 +2,17 @@
 
 Prod run a39aae26: the model wrote six permission rows with other key names, p02b saved six EMPTY rows, p04a
 denied by default and all 15 guards of the tracker said `not in ['admin']`: a registered user got 403 everywhere.
-Each tracker below is generated with the real generators and called with TestClient: a registered user lists and
-creates tasks, cannot delete them or change their own role, sign-up never accepts a role, the admin assigns roles
-from the app's model only, and a read-only user cannot create.
+Each tracker below is generated with the real generators and called with TestClient: sign-up gets the least
+privileged role (never a role with delete rights, never one it asks for), the admin assigns roles from the app's
+model only, the assigned user lists and creates tasks but cannot delete them or change their own role, and a
+read-only user cannot create. Permissions that are specified but unusable fail the phase instead of guessing.
 """
 from __future__ import annotations
 
 import pytest
 
-from aether_os.core.codegen.permissions import normalise_permissions, role_model
+from aether_os.core.codegen.permissions import UnusablePermissions, normalise_permissions, role_model
+from aether_os.core.errors import PipelineBlockedError
 from tests.test_p04a_agent_and_enum_backends import build, run_in_app
 
 ENTITIES = [
@@ -43,13 +45,47 @@ def test_variant_rows_are_normalised_and_unusable_rows_dropped():
     assert normalise_permissions(EMPTY_ROWS, ENTITIES) == ([], ["no role: {'role': '', 'entity': '', 'actions': []}"] * 6)
 
 
-def test_empty_rows_fall_back_to_the_p02c_model_never_admin_only():
+def test_deny_rows_and_negations_are_never_grants_and_a_role_string_is_one_role():
+    rows, dropped = normalise_permissions([
+        {"role": "Staff", "entity": "Task", "actions": "read, not delete"},
+        {"role": "Staff", "entity": "Task", "actions": ["delete"], "effect": "deny"},
+        {"role": "Staff", "entity": "Task", "actions": ["delete"], "allowed": False},
+        {"role": "Staff", "entity": "Task", "actions": "read only"},          # no split on whitespace
+        {"role": "Store Manager", "entity": "Task", "actions": "read|create"},
+    ], ENTITIES)
+    assert rows == [{"role": "store manager", "entity": "Task", "actions": ["read", "create"]}]
+    assert len(dropped) == 4 and sum("deny" in d for d in dropped) == 3
+
+
+def test_empty_rows_use_the_p02c_model_and_unusable_permissions_fail():
     m = role_model(EMPTY_ROWS, P02C_MODEL, ENTITIES)
-    assert m["source"] == "permission_model" and m["default_role"] == "staff"
-    assert m["grants"]["Task"]["read"] != ["admin"] and "staff" in m["grants"]["Task"]["create"]
-    assert "manager" in m["roles"] and "readonly" in m["roles"]
-    m = role_model(EMPTY_ROWS, None, ENTITIES)
-    assert m["source"] == "default" and "user" in m["grants"]["Task"]["read"]
+    assert m["source"] == "permission_model" and m["grants"]["Task"]["read"] != ["admin"]
+    assert "staff" in m["grants"]["Task"]["create"] and "manager" in m["roles"]
+    with pytest.raises(UnusablePermissions, match="no role"):
+        role_model(EMPTY_ROWS, None, ENTITIES)                       # specified but unusable: never a guess
+    assert role_model([], None, ENTITIES)["source"] == "default"     # nothing specified: the D1 default
+
+
+def test_sign_up_role_is_never_privileged():
+    # superadmin gets nothing from its name; only admin (the platform's bootstrap role) has full access
+    m = role_model([], P02C_MODEL, ENTITIES)
+    assert "superadmin" in m["grants"]["Task"]["delete"]          # from its explicit '*' grant
+    m = role_model([{"role": "SuperAdmin", "entity": "Task", "actions": ["read"]},
+                    {"role": "Editor", "entity": "Task", "actions": "crud"}], None, ENTITIES)
+    assert m["grants"]["Task"]["delete"] == ["admin", "editor"] and m["grants"]["Project"]["read"] == ["admin"]
+    assert m["grants"]["Task"]["read"] == ["admin", "editor", "member", "superadmin"]   # (c) reads what a plain role reads
+    assert m["default_role"] == "member" and m["grants"]["Task"]["create"] == ["admin", "editor"]   # (c) read-only
+    m = role_model([{"role": "Owner", "entity": "Task", "actions": ["read"]},
+                    {"role": "Clerk", "entity": "Task", "actions": ["read", "create"]},
+                    {"role": "Reader", "entity": "Task", "actions": ["read"]}], None, ENTITIES)
+    assert m["default_role"] == "reader"                          # (b) subset of every other plain role, no delete
+    declared = {"default_role": "Clerk", "permissions": {"Clerk": {"Task": ["read", "create"]}, "Boss": {"Task": "crud"}}}
+    assert role_model([], declared, ENTITIES)["default_role"] == "clerk"          # (a) declared by the spec
+    declared["default_role"] = "Boss"                                             # a declared role with delete: refused
+    assert role_model([], declared, ENTITIES)["default_role"] != "boss"
+    for perms, pm in ((VARIANT_ROWS, None), ([], P02C_MODEL), ([], None)):
+        m = role_model(perms, pm, ENTITIES)
+        assert all(m["default_role"] not in g["delete"] for g in m["grants"].values())
 
 
 _SCRIPT = r'''
@@ -62,6 +98,10 @@ with TestClient(main.app, raise_server_exceptions=False) as c:
     bo = {"Authorization": "Bearer " + r.json()["access_token"]}
     me = c.get("/api/auth/me", headers=bo).json()
     out["role"] = me.get("role")
+    out["signup_list"] = c.get("/api/tasks", headers=bo).status_code
+    out["signup_delete"] = c.delete("/api/tasks/1", headers=bo).status_code
+    out["make_worker"] = c.patch("/api/users/" + str(me["id"]), headers=admin, json={"role": WORKER}).status_code
+    bo = {"Authorization": "Bearer " + c.post("/api/auth/login", json={"email": "bo@example.com", "password": pw}).json()["access_token"]}
     out["list"] = c.get("/api/tasks", headers=bo).status_code
     t = c.post("/api/tasks", headers=bo, json={"title": "write report"})
     out["create"] = t.status_code
@@ -76,21 +116,29 @@ with TestClient(main.app, raise_server_exceptions=False) as c:
 '''
 
 
-@pytest.mark.parametrize("permissions,extra,signup_role,readonly", [
-    (VARIANT_ROWS, {}, "member", "viewer"),
-    (EMPTY_ROWS, {"permission_model": P02C_MODEL}, "staff", "readonly"),
-    (EMPTY_ROWS, {}, "member", "viewer"),
-], ids=["variant-rows", "empty-rows+p02c", "empty-rows-default"])
-def test_registered_user_can_use_the_app(tmp_path, monkeypatch, permissions, extra, signup_role, readonly):
+@pytest.mark.parametrize("permissions,extra,signup_role,worker,readonly", [
+    (VARIANT_ROWS, {}, "viewer", "member", "viewer"),
+    (EMPTY_ROWS, {"permission_model": P02C_MODEL}, "readonly", "staff", "readonly"),
+    ([], {}, "viewer", "member", "viewer"),
+], ids=["variant-rows", "empty-rows+p02c", "no-permissions-default"])
+def test_registered_user_can_use_the_app(tmp_path, monkeypatch, permissions, extra, signup_role, worker, readonly):
     ir = {"domain": "general", "app_name": "Tracker", "entities": ENTITIES, "business_rules": [],
           "permissions": permissions}
     result, app = build(tmp_path, monkeypatch, ir, **extra)
     assert result.success, result
     crud = (app / "src" / "routers" / "crud.py").read_text()
     assert crud.count("not in ['admin']") < crud.count("not in [")       # not every guard is admin-only
-    out = run_in_app(app, f"READONLY = {readonly!r}\n" + _SCRIPT)
+    out = run_in_app(app, f"READONLY, WORKER = {readonly!r}, {worker!r}\n" + _SCRIPT)
     assert out["register"] == 201 and out["role"] == signup_role      # sign-up ignores the requested role
+    assert out["signup_list"] == 200 and out["signup_delete"] == 403 and out["make_worker"] == 200
     assert (out["list"], out["create"]) == (200, 201)
     assert out["delete"] == 403 and out["own_role"] == 403
     assert out["bad_role"] == 422 and out["assign"] == 200 and out["ro_role"] == readonly
     assert out["ro_list"] == 200 and out["ro_create"] == 403
+
+
+def test_unusable_permissions_fail_the_phase(tmp_path, monkeypatch):
+    ir = {"domain": "general", "app_name": "Tracker", "entities": ENTITIES, "business_rules": [],
+          "permissions": EMPTY_ROWS}
+    with pytest.raises(PipelineBlockedError, match="none is usable"):
+        build(tmp_path, monkeypatch, ir)
