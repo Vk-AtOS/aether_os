@@ -96,6 +96,9 @@ def analyse_module(tree: ast.Module) -> ModuleDeps:
             stem = n.module.split(".")[-1]
             for a in n.names:
                 deps.imports[a.asname or a.name] = (stem, a.name)
+                # `from auth import get_current_user as _current_user`: the alias guards exactly like the original.
+                if a.asname and _is_auth_name(a.name, set()):
+                    deps.local_auth.add(a.asname)
         if isinstance(n, (ast.Assign, ast.AnnAssign)):
             value = n.value
             targets = n.targets if isinstance(n, ast.Assign) else [n.target]
