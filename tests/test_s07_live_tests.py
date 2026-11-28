@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 from aether_os.phases.base import TaskResult
-from aether_os.phases.p07b_self_healing import task_agent as heal
+from aether_os.phases.p07b_self_healing import probe_ready, task_agent as heal
 from aether_os.stages.s07_healing import supervisor as s07
 
 
@@ -31,18 +31,13 @@ def _probe(monkeypatch, tmp_path, up, hook):
     (tmp_path / "src" / "main.py").write_text("")
     _Mon.up = up
     monkeypatch.setattr(heal, "QualityMonitor", _Mon)
-    proc = SimpleNamespace(poll=lambda: 0)
+    proc = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda t=None: 0)
     monkeypatch.setattr(heal.phase_exec, "start_app", lambda *a, **k: proc)
-    monkeypatch.setattr(heal.socket, "create_connection", lambda *a, **k: _Ctx())
+
+    async def answers(url):
+        return 200
+    monkeypatch.setattr(probe_ready, "httpx_get", answers)
     return asyncio.run(heal._quality_probe(tmp_path, [], tmp_path, hook))
-
-
-class _Ctx:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
 
 
 def test_probe_writes_l1_and_runs_live_hook(monkeypatch, tmp_path):
