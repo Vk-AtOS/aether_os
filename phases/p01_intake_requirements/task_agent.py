@@ -222,7 +222,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         tenant_isolation = "none"
     contract["commercial_defaults"]["tenant_isolation_model"] = tenant_isolation
     phase_input.input_data["tenant_isolation_model"] = tenant_isolation
-    apply_shape_to_contract(phase_input.input_data, contract, _shape)
+    _shape = apply_shape_to_contract(phase_input.input_data, contract, _shape, raw_input)
     tenant_isolation = contract["commercial_defaults"]["tenant_isolation_model"]
 
     # ── Record architectural decisions for downstream phases ──────────────────

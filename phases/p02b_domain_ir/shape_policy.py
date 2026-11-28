@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 from aether_os.core.codegen.app_shape import (
     LANDING_PAGE_KEY, ZERO_ENTITY_SHAPES, classify_app_shape, default_access_policy, has_landing_page,
+    validate_access_policy,
 )
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,14 @@ def apply_shape_to_ir(ir: Any, data: Dict[str, Any], raw_input: str) -> None:
     data["app_shape"] = shape
     data[LANDING_PAGE_KEY] = has_landing_page(shape, data.get(LANDING_PAGE_KEY))
     ir.app_shape = shape
-    # A policy the requester supplied for an entity wins over the shape's default for it.
-    ir.access_policy = {**default_access_policy(shape, ir.entities), **(data.get("access_policy") or {})}
-    data["access_policy"] = ir.access_policy
+    # The policy is the shape's default, overridden only by entries the REQUESTER set (explicit_fields): never by a
+    # model's answer. Unknown entities/actions, and "public" outside a public shape or on an account/credential
+    # entity, are dropped.
+    requested = data.get("access_policy") if "access_policy" in set(data.get("explicit_fields") or []) else {}
+    policy, problems = validate_access_policy({**default_access_policy(shape, ir.entities), **(requested or {})},
+                                              shape, ir.entities)
+    if problems:
+        logger.warning("p02b: access policy entries refused: %s", problems)
+        data["access_policy_problems"] = problems
+    ir.access_policy = policy
+    data["access_policy"] = policy

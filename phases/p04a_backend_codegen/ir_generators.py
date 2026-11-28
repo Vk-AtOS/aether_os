@@ -31,7 +31,7 @@ from aether_os.phases.p04a_backend_codegen.ir_generator_helpers import (  # noqa
 )
 
 from aether_os.phases.p04a_backend_codegen.ir_client_fields import client_fields, is_user_entity
-from aether_os.core.codegen.app_shape import PUBLIC, action_access, is_visitor_fillable
+from aether_os.core.codegen.app_shape import PUBLIC, action_access, internal_field_names, is_visitor_fillable
 
 # ---------------------------------------------------------------------------
 # models.py generator
@@ -409,7 +409,10 @@ def generate_schemas_py(ir: DomainIR, domain: str = "", multi_tenancy: bool = Fa
         fields_block_base = []
         fields_block_update = []
         fields_block_public = []     # KAN-263: what an anonymous visitor may submit (public create only)
+        fields_block_view = []       # ...and what a visitor may read (public read only): both are ALLOWLISTS
         _public_create = action_access(ir.access_policy, name, "create") == PUBLIC
+        _public_read = action_access(ir.access_policy, name, "read") == PUBLIC
+        _internal = {n.lower() for n in internal_field_names(entity.fields)}
 
         # id/created_at/updated_at are server-set (the Response adds them). Run 23's spec listed the timestamps as
         # ordinary fields, so ProjectCreate required them and every create from the UI failed with 422.
@@ -433,6 +436,8 @@ def generate_schemas_py(ir: DomainIR, domain: str = "", multi_tenancy: bool = Fa
             fields_block_base.append(f"    {f.name}: {ptype}{default}{phi_comment}")
             if _public_create and is_visitor_fillable(f):
                 fields_block_public.append(f"    {f.name}: {ptype}{default}")
+            if _public_read and f.name.lower() not in _internal:
+                fields_block_view.append(f"    {f.name}: {optional_ptype} = None")
             fields_block_update.append(f"    {f.name}: {optional_ptype} = None{phi_comment}")
 
         validators = _pydantic_validators(name, ir.business_rules)
@@ -472,10 +477,22 @@ def generate_schemas_py(ir: DomainIR, domain: str = "", multi_tenancy: bool = Fa
         lines.append("")
 
         if _public_create:
-            # extra='forbid': a visitor who sends status/owner/workflow fields gets 422, never a mass assignment.
+            # extra='forbid': a visitor who sends status/owner/workflow/money/FK fields gets 422, never a mass
+            # assignment; the same business-rule validators as {name}Create apply.
             lines.append(f"class {name}PublicCreate(BaseModel):")
             lines.append("    model_config = ConfigDict(extra='forbid')")
             lines.extend(fields_block_public or ["    pass"])
+            if validators:
+                lines.append("")
+                lines.extend(validators)
+            lines.append("")
+        if _public_read:
+            # Only these fields leave the server on a public read (never a denylist: a field the list missed, or one
+            # spelled in another case, stays private).
+            lines.append(f"class {name}PublicResponse(BaseModel):")
+            lines.append("    model_config = ConfigDict(from_attributes=True, extra='ignore')")
+            lines.append("    id: int")
+            lines.extend(fields_block_view)
             lines.append("")
 
     return "\n".join(lines)

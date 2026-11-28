@@ -183,3 +183,50 @@ def test_s03_reports_skipped_for_a_marketing_site_backend(tmp_path, monkeypatch)
     assert result.success and result.issues == ["skipped: no backend needed for marketing_site"]
     gate = asyncio.run(sup.validate_gate(result, pi))
     assert gate.passed and gate.issues == ["skipped: no backend needed for marketing_site"]
+
+
+def test_the_model_cannot_set_the_access_policy_or_explicit_fields():
+    data = {"domain": "general"}
+    merge_intake(data, {"access_policy": {"Task": {"read": "public"}}, "explicit_fields": ["domain"], "domain": "x"})
+    assert "access_policy" not in data and "explicit_fields" not in data and data["domain"] == "x"
+
+
+def test_requester_policy_only_and_validated():
+    ir = DomainIR(domain="restaurant", app_name="Crumbs")
+    ir.entities = [shp_entity("MenuItem", "menu_items"), shp_entity("UserCredential", "user_credentials")]
+    data = {"app_shape": "content_site_with_admin", "access_policy": {"MenuItem": {"create": "public"}}}
+    apply_shape_to_ir(ir, data, "bakery website")                      # not in explicit_fields: ignored
+    assert ir.access_policy["MenuItem"]["create"] == ["admin"] and "UserCredential" not in ir.access_policy
+    data = {"app_shape": "content_site_with_admin", "explicit_fields": ["access_policy"],
+            "access_policy": {"MenuItem": {"create": "authenticated"}, "UserCredential": {"read": "public"},
+                              "Ghost": {"read": "public"}, "menuitem": {"fly": "public"}}}
+    apply_shape_to_ir(ir, data, "bakery website")
+    assert ir.access_policy["MenuItem"]["create"] == "authenticated"     # the requester's own entry
+    assert "UserCredential" not in ir.access_policy                      # never public: credentials
+    assert len(data["access_policy_problems"]) == 3
+    saas = DomainIR(domain="saas", app_name="T")
+    saas.entities = [shp_entity("Task", "tasks")]
+    data = {"app_shape": "saas_app", "explicit_fields": ["access_policy"], "access_policy": {"Task": {"read": "public"}}}
+    apply_shape_to_ir(saas, data, "a team task tracker")
+    assert saas.access_policy == {} and "saas_app" in data["access_policy_problems"][0]
+
+
+def test_model_public_shape_never_switches_off_tenancy_when_the_request_has_accounts(tmp_path, monkeypatch):
+    combined = {"intake": {"project_name": "Shop", "app_shape": "content_site_with_admin"},
+                "contract": {"multi_tenancy": True}, "requirements": {"entities": [{"name": "Product", "table": "products"}]}}
+    _, data = _run_p01(tmp_path, monkeypatch, combined, "A website where each customer has accounts per company")
+    assert data["project_contract"]["commercial_defaults"]["multi_tenancy"] is True
+    assert data["app_shape"] == shp.SAAS_APP and "conflicts" in data["app_shape_reason"]
+    assert any(d.get("key") == "app_shape_conflict" for d in data.get("decisions", []))
+
+
+def test_requester_chosen_public_shape_switches_off_tenancy(tmp_path, monkeypatch):
+    combined = {"intake": {"project_name": "Shop"}, "contract": {"multi_tenancy": True},
+                "requirements": {"entities": [{"name": "Product", "table": "products"}]}}
+    monkeypatch.setattr("aether_os.core.llm.client.get_llm_client", lambda: _FakeLLM(combined))
+    pi = SimpleNamespace(input_data={"raw_input": "A website with accounts per company", "domain": "general",
+                                     "autonomous_mode": True, "app_shape": "content_site_with_admin",
+                                     "explicit_fields": ["app_shape"]}, run_id="r")
+    asyncio.run(p01.run(pi, [], tmp_path))
+    assert pi.input_data["app_shape"] == shp.CONTENT_SITE
+    assert pi.input_data["project_contract"]["commercial_defaults"]["multi_tenancy"] is False

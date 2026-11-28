@@ -271,7 +271,7 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
         "import models",
         "import schemas",
         schema_import_line,
-        *(["from public_access import limit_public_form, public_route, public_view"] if public else []),
+        *(["from public_access import limit_public_form, public_route"] if public else []),
         "try:",
         "    from services.audit_service import log_action as _log_action",
         "except ImportError:",

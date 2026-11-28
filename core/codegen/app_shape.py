@@ -18,8 +18,11 @@ does not mention keeps the generator's login-gated role model, so saas_app outpu
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 MARKETING_SITE = "marketing_site"
 CONTENT_SITE = "content_site_with_admin"
@@ -149,6 +152,16 @@ def _heuristic_shape(raw_input: str, entities: List[Any]) -> Tuple[str, str]:
     return DEFAULT_SHAPE, "no website/agent/internal-tool signal (no model classification): login-gated app"
 
 
+_TENANT_WORDS = ("tenant", "multi-tenant", "per company", "per org", "organisation", "organization", "b2b",
+                 "each customer", "per client")
+
+
+def has_account_signal(raw_input: str) -> str:
+    """The first account/tenant keyword in the request ('' = none)."""
+    raw = (raw_input or "").lower()
+    return next((w for w in _ACCOUNT_WORDS + _TENANT_WORDS if w in raw), "")
+
+
 def has_landing_page(shape: str, flag: Any = False) -> bool:
     """A public site always opens on its landing page; other shapes only when the spec asks for one."""
     return shape in PUBLIC_SHAPES or bool(flag)
@@ -161,7 +174,7 @@ def default_access_policy(shape: str, entities: Iterable[Any]) -> Dict[str, Dict
     policy: Dict[str, Dict[str, Any]] = {}
     for e in entities or []:
         name = entity_name(e)
-        if not name or name == "User":
+        if not name or name == "User" or is_private_entity(e):      # accounts/credentials keep the role model
             continue
         if is_form_entity(e):        # a visitor submits it, only the admin reads and manages submissions
             policy[name] = {"read": list(ADMIN_ONLY), "create": PUBLIC, "update": list(ADMIN_ONLY), "delete": list(ADMIN_ONLY)}
@@ -229,26 +242,76 @@ _WORKFLOW_FIELDS = frozenset({"status", "state", "stage", "approved", "is_approv
 _CREDENTIAL_PARTS = ("password", "hash", "secret", "token", "api_key", "apikey", "ssn")
 
 
+_MONEY_WORDS = ("price", "amount", "cost", "salary", "rate", "total", "revenue", "balance", "fee", "tax", "discount",
+                "subtotal", "markup", "paid", "refund", "charge")
+
+
 def is_visitor_fillable(f: Any) -> bool:
-    """May an anonymous visitor set this field when submitting a form? Never workflow/state fields (a visitor must not
-    submit status="approved"), owner/tenant ids, user references or credentials: the server sets those."""
-    name = str(f.get("name") if isinstance(f, dict) else getattr(f, "name", "")).lower()
-    ref = str(f.get("ref_entity") if isinstance(f, dict) else getattr(f, "ref_entity", "") or "").lower()
+    """May an anonymous visitor set this field when submitting a form? An ALLOWLIST rule: never workflow/state fields
+    (a visitor must not submit status="approved"), owner/tenant ids, references to other rows (FKs), money fields or
+    credentials - the server sets those."""
+    get = (lambda k: f.get(k)) if isinstance(f, dict) else (lambda k: getattr(f, k, None))
+    name = str(get("name") or "").lower()
+    ftype = str(get("type") or "").lower()
+    ref = str(get("ref_entity") or "").lower()
     if name in ("id", "created_at", "updated_at", "deleted_at") or name in _WORKFLOW_FIELDS:
+        return False
+    if ftype in ("fk", "decimal", "money", "numeric") or ref or name.endswith("_id"):
+        return False
+    if any(w in name for w in _MONEY_WORDS):
         return False
     if name in _INTERNAL_EXACT - {"ip_address"} or name.endswith("_by") or ref in ("user", "users"):
         return False
     return not any(p in name for p in _CREDENTIAL_PARTS)
 
 
-def resolve_shape(data: Optional[Dict[str, Any]], ir: Any = None) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+_PRIVATE_ENTITY_WORDS = frozenset({"user", "users", "account", "accounts", "credential", "credentials", "password",
+                                   "passwords", "token", "tokens", "session", "sessions", "auth", "login", "role",
+                                   "roles", "permission", "permissions", "apikey", "api", "key", "keys", "secret",
+                                   "secrets", "admin", "admins", "member", "members"})
+
+
+def is_private_entity(entity: Any) -> bool:
+    """Accounts, credentials, sessions, roles: never public, whatever any policy says."""
+    return bool(_words(entity) & _PRIVATE_ENTITY_WORDS)
+
+
+def validate_access_policy(policy: Any, shape: str, entities: Iterable[Any]) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """(clean policy, problems). Only known entities and actions; "public" only in a public shape and never for a
+    private entity; anything else is dropped (and reported), so the generators fall back to the role model."""
+    known = {entity_name(e).lower(): e for e in entities or [] if entity_name(e)}
+    clean: Dict[str, Dict[str, Any]] = {}
+    problems: List[str] = []
+    for name, actions in (policy or {}).items() if isinstance(policy, dict) else []:
+        ent = known.get(str(name).lower())
+        if ent is None or not isinstance(actions, dict):
+            problems.append(f"{name}: not an entity of this app")
+            continue
+        for action, value in actions.items():
+            if action not in ACTIONS:
+                problems.append(f"{name}.{action}: unknown action")
+            elif value == PUBLIC and (shape not in PUBLIC_SHAPES or is_private_entity(ent)):
+                problems.append(f"{name}.{action}=public refused ({'private entity' if is_private_entity(ent) else shape})")
+            elif value in (PUBLIC, AUTHENTICATED) or (isinstance(value, list) and all(isinstance(r, str) for r in value)):
+                clean.setdefault(entity_name(ent), {})[action] = value
+            else:
+                problems.append(f"{name}.{action}: invalid value {value!r}")
+    return clean, problems
+
+
+def resolve_shape(data: Optional[Dict[str, Any]], ir: Any = None,
+                  entities: Optional[Iterable[Any]] = None) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     """(shape, access_policy) for a generator: domain_ir.json wins over the run context, defaults fill gaps."""
     data = data or {}
     ir_shape = normalise_shape(ir.get("app_shape") if isinstance(ir, dict) else getattr(ir, "app_shape", ""))
     shape = ir_shape or normalise_shape(data.get("app_shape")) or DEFAULT_SHAPE
     ir_policy = ir.get("access_policy") if isinstance(ir, dict) else getattr(ir, "access_policy", None)
     policy = ir_policy or data.get("access_policy") or {}
+    ents = (list(entities) if entities is not None else None) or (
+        ir.get("entities") if isinstance(ir, dict) else getattr(ir, "entities", None)) or data.get("entities") or []
     if not policy:
-        ents = (ir.get("entities") if isinstance(ir, dict) else getattr(ir, "entities", None)) or data.get("entities") or []
         policy = default_access_policy(shape, ents)
-    return shape, dict(policy)
+    clean, problems = validate_access_policy(policy, shape, ents)   # defence in depth: an IR edited by hand too
+    if problems:
+        logger.warning("access policy entries dropped: %s", problems[:6])
+    return shape, clean

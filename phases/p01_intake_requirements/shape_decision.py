@@ -13,14 +13,18 @@ import logging
 from typing import Any, Dict
 
 from aether_os.core.codegen.app_shape import (
-    GATEWAY_DEFAULTS, LANDING_PAGE_KEY, PUBLIC_SHAPES, classify_app_shape, derive_build_types, has_landing_page,
+    GATEWAY_DEFAULTS, LANDING_PAGE_KEY, PUBLIC_SHAPES, SAAS_APP, classify_app_shape, derive_build_types,
+    has_account_signal, has_landing_page,
 )
 from aether_os.core.context_helpers import record_decision
 
 logger = logging.getLogger(__name__)
 
 
-_DECIDED_KEYS = frozenset({"app_shape", LANDING_PAGE_KEY, "requires_landing_page"})
+# Never copied from the model: the shape/landing flag are decided below, and the access policy and the list of
+# requester-set fields can only come from the requester (a model must not open routes or fake "explicit" values).
+_DECIDED_KEYS = frozenset({"app_shape", LANDING_PAGE_KEY, "requires_landing_page", "access_policy",
+                           "explicit_fields", "app_shape_explicit", "public_routes", "permission_model"})
 
 
 def _is_unset(data: Dict[str, Any], key: str) -> bool:
@@ -48,6 +52,7 @@ def decide_app_shape(data: Dict[str, Any], intake: Dict[str, Any], entities: lis
     shape, reason = classify_app_shape(raw_input, (intake or {}).get("app_shape"), entities, explicit_shape=explicit)
     data["app_shape"] = shape
     data["app_shape_reason"] = reason
+    data["app_shape_explicit"] = bool(explicit)
     landing_flag = (intake or {}).get(LANDING_PAGE_KEY, (intake or {}).get("requires_landing_page", False))
     data[LANDING_PAGE_KEY] = has_landing_page(shape, data.get(LANDING_PAGE_KEY) or landing_flag)
     data["build_types"] = derive_build_types(raw_input, shape, data.get("build_types") or [])
@@ -57,10 +62,26 @@ def decide_app_shape(data: Dict[str, Any], intake: Dict[str, Any], entities: lis
     return shape
 
 
-def apply_shape_to_contract(data: Dict[str, Any], contract: Dict[str, Any], shape: str) -> None:
-    """A public site has anonymous visitors and one owner: tenant scoping would hide its content from them."""
-    if shape in PUBLIC_SHAPES and contract.get("commercial_defaults", {}).get("multi_tenancy"):
+def apply_shape_to_contract(data: Dict[str, Any], contract: Dict[str, Any], shape: str, raw_input: str = "") -> str:
+    """Reconcile a public shape with multi-tenancy; return the (possibly corrected) shape.
+
+    Tenancy is turned off only when the REQUESTER chose the public shape, or the request has no account/tenant
+    signal at all. When the public shape came from the model or a heuristic while the request mentions accounts or
+    tenants, the stricter reading wins: tenancy stays on, the app becomes login-gated (saas_app), and the conflict
+    is recorded."""
+    if shape not in PUBLIC_SHAPES or not contract.get("commercial_defaults", {}).get("multi_tenancy"):
+        return shape
+    signal = has_account_signal(raw_input)
+    if data.get("app_shape_explicit") or not signal:
         contract["commercial_defaults"]["multi_tenancy"] = False
         contract["commercial_defaults"]["tenant_isolation_model"] = "none"
         data["tenant_isolation_model"] = "none"
         logger.info("[p01] multi_tenancy=False: app_shape=%s serves anonymous visitors", shape)
+        return shape
+    reason = (f"model/heuristic shape {shape} conflicts with multi-tenancy and the request's '{signal}': "
+              "kept multi-tenancy, built a login-gated app")
+    data["app_shape"], data["app_shape_reason"] = SAAS_APP, reason
+    data[LANDING_PAGE_KEY] = False      # it was on only because of the public shape
+    record_decision(data, key="app_shape_conflict", value=SAAS_APP, reason=reason, phase="p01")
+    logger.warning("[p01] %s", reason)
+    return SAAS_APP

@@ -2,7 +2,7 @@
 
 Every generated route used to require a login (bakery run 1fad9473: the menu and the contact form were unusable).
 An entity action whose policy is "public" now gets a handler with no auth dependency:
-  * public read  — list/get, the response drops internal fields (owner/tenant ids, emails, credentials);
+  * public read  — list/get through <Name>PublicResponse: an allowlist without owner/tenant ids, emails, credentials;
   * public create — rate limited per source IP, answers {"id", "status"} only (never echoes stored rows).
 Public update/delete are never generated: an anonymous edit is downgraded to "authenticated".
 
@@ -16,7 +16,7 @@ import logging
 from typing import Any, Dict, List
 
 from aether_os.core.codegen.app_shape import (
-    AUTHENTICATED, PUBLIC, action_access, internal_field_names, is_visitor_fillable,
+    AUTHENTICATED, PUBLIC, action_access, is_visitor_fillable,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,6 @@ PUBLIC_ACCESS_PY = '''\
 
 public_route   marks a handler as public BY DESIGN; security scanners skip auth findings for marked handlers only.
 limit_public_form  per-IP rate limit for anonymous submissions (PUBLIC_FORM_RATE_LIMIT, default 5/minute).
-public_view    a response row without the fields a visitor must never see.
 """
 from __future__ import annotations
 import os
@@ -47,10 +46,6 @@ def public_route(fn):
 
 def limit_public_form(fn):
     return limiter.limit(PUBLIC_FORM_RATE_LIMIT, key_func=ip_key)(fn)
-
-
-def public_view(item, hidden) -> dict:
-    return item.model_dump(exclude=set(hidden))
 '''
 
 
@@ -71,16 +66,10 @@ def entity_access(policy: Dict[str, Any], entity: Any, role_map: Dict[str, List[
     return out
 
 
-def hidden_fields_const(entity: Any) -> str:
-    return f"_PUBLIC_HIDE_{entity.table.upper()}"
-
-
 def public_read_lines(entity: Any, router_var: str) -> List[str]:
+    """Public list/get: rows go out through {Name}PublicResponse, the allowlist of visitor-safe fields."""
     n, t, var = entity.name, entity.table, entity.name.lower()
-    hide = hidden_fields_const(entity)
     return [
-        f"{hide} = {sorted(set(internal_field_names(entity.fields)))!r}",
-        "",
         f"@{router_var}.get('', response_model=schemas.PaginatedResponse)",
         "@public_route",
         f"async def list_{t}(",
@@ -93,16 +82,16 @@ def public_read_lines(entity: Any, router_var: str) -> List[str]:
         "    offset = (page - 1) * size",
         f"    total = (await db.execute(select(func.count()).select_from(models.{n}))).scalar_one()",
         f"    result = await db.execute(select(models.{n}).order_by(models.{n}.id).offset(offset).limit(size))",
-        f"    items = [public_view(schemas.{n}Response.model_validate(o), {hide}) for o in result.scalars().all()]",
+        f"    items = [schemas.{n}PublicResponse.model_validate(o).model_dump() for o in result.scalars().all()]",
         "    return {'items': items, 'total': total, 'page': page, 'page_size': size, 'limit': size}",
         "",
-        f"@{router_var}.get('/{{item_id}}')",
+        f"@{router_var}.get('/{{item_id}}', response_model=schemas.{n}PublicResponse)",
         "@public_route",
-        f"async def get_{var}(item_id: int, db: AsyncSession = Depends(get_db)) -> dict:",
+        f"async def get_{var}(item_id: int, db: AsyncSession = Depends(get_db)):",
         f"    obj = (await db.execute(select(models.{n}).where(models.{n}.id == item_id))).scalar_one_or_none()",
         "    if not obj:",
         f"        raise HTTPException(status_code=404, detail='{n} not found')",
-        f"    return public_view(schemas.{n}Response.model_validate(obj), {hide})",
+        f"    return schemas.{n}PublicResponse.model_validate(obj)",
         "",
     ]
 

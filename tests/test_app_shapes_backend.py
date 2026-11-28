@@ -28,7 +28,8 @@ def _ir(shape, entities, domain="general", name="App"):
 
 BAKERY = _ir("content_site_with_admin", [
     {"name": "MenuItem", "table": "menu_items", "fields": [
-        _f("name"), _f("price", "decimal"), _f("owner_id", "integer", nullable=True), _f("chef_email", "email", nullable=True)]},
+        _f("name"), _f("price", "decimal"), _f("owner_id", "integer", nullable=True), _f("chef_email", "email", nullable=True),
+        _f("Internal_Notes", "text", nullable=True)]},          # mixed case: a denylist compared by name let it out
     {"name": "ContactMessage", "table": "contact_messages", "fields": [
         _f("name"), _f("email", "email"), _f("message", "text"),
         _f("status", "enum", enum_values=["new", "answered"])]},
@@ -38,8 +39,12 @@ CLINIC = _ir("content_site_with_admin", [
     {"name": "Service", "table": "services", "fields": [_f("title"), _f("duration_minutes", "integer")]},
     {"name": "Booking", "table": "bookings", "fields": [
         _f("patient_name"), _f("phone", "phone"), _f("day", "date"),
-        _f("status", "enum", enum_values=["requested", "confirmed", "cancelled"])]},
+        _f("status", "enum", enum_values=["requested", "confirmed", "cancelled"]),
+        _f("party_size", "integer", nullable=True), _f("deposit_amount", "decimal", nullable=True),
+        _f("service_id", "fk", nullable=True, ref_entity="Service")]},
 ], domain="healthcare", name="Clinic")
+CLINIC["business_rules"] = [{"name": "positive_party", "expression": "party_size > 0", "entity": "Booking",
+                             "error_message": "party size must be positive"}]
 
 TRACKER = _ir("saas_app", [
     {"name": "Project", "table": "projects", "fields": [_f("name")]},
@@ -112,11 +117,14 @@ def test_content_site_serves_its_access_policy(tmp_path, monkeypatch, ir, public
 def test_public_responses_never_carry_internal_fields(tmp_path, monkeypatch):
     result, app = build(tmp_path, monkeypatch, BAKERY)
     crud = (app / "src" / "routers" / "crud.py").read_text()
-    assert "_PUBLIC_HIDE_MENU_ITEMS = ['chef_email', 'owner_id']" in crud
+    view = (app / "src" / "schemas.py").read_text().split("class MenuItemPublicResponse")[1].split("\nclass ")[0]
+    assert "name:" in view and "price:" in view                   # an allowlist of visitor-safe fields
+    assert not any(f in view for f in ("owner_id", "chef_email", "Internal_Notes"))
+    assert "schemas.MenuItemPublicResponse" in crud
     out = _policy(app, "/api/menu_items", "/api/contact_messages",
                   {"name": "A", "email": "a@example.com", "message": "m"}, "answered")
     keys = out["public_item_keys"]
-    assert keys and "owner_id" not in keys and "chef_email" not in keys and "name" in keys
+    assert keys and "name" in keys and not {"owner_id", "chef_email", "Internal_Notes"} & set(keys)
     tree = ast.parse(crud)
     marked = {n.name for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)
               and any(isinstance(d, ast.Name) and d.id == "public_route" for d in n.decorator_list)}
@@ -167,3 +175,27 @@ with TestClient(main.app, raise_server_exceptions=False) as c:
     out["notes"] = c.get("/api/notes").status_code
 ''')
     assert out == {"run": 401, "notes": 401}
+
+
+def test_public_form_takes_visitor_fields_only_and_applies_the_business_rules(tmp_path, monkeypatch):
+    result, app = build(tmp_path, monkeypatch, CLINIC)
+    form = (app / "src" / "schemas.py").read_text().split("class BookingPublicCreate")[1].split("\nclass ")[0]
+    assert "patient_name" in form and "party_size" in form
+    assert not any(f in form for f in ("deposit_amount", "service_id", "status"))    # money, FK, workflow: server-set
+    assert "check_positive_party_0" in form                                         # same validator as BookingCreate
+    out = run_in_app(app, r'''
+with TestClient(main.app, raise_server_exceptions=False) as c:
+    body = {"patient_name": "Bo", "phone": "555-0100", "day": "2026-12-01"}
+    out["money"] = c.post("/api/bookings", json={**body, "deposit_amount": "0.01"}).status_code
+    out["fk"] = c.post("/api/bookings", json={**body, "service_id": 1}).status_code
+    out["rule"] = c.post("/api/bookings", json={**body, "party_size": 0}).status_code
+    out["ok"] = c.post("/api/bookings", json={**body, "party_size": 2}).status_code
+''')
+    assert out == {"money": 422, "fk": 422, "rule": 422, "ok": 201}
+
+
+def test_public_shape_with_multi_tenancy_opens_no_route(tmp_path, monkeypatch):
+    # the stricter reading wins when a public shape meets tenant scoping: nothing is served anonymously
+    result, app = build(tmp_path, monkeypatch, BAKERY, multi_tenancy=True)
+    crud = (app / "src" / "routers" / "crud.py").read_text()
+    assert "\n@public_route" not in crud and result.metadata["public_routes"] == []
