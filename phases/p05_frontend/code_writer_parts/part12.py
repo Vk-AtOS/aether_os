@@ -230,14 +230,16 @@ export default function Dashboard() {{
 """
 
 
-def _generate_mobile_first_layout(entities: List[dict], project_name: str) -> str:
-    """Generate Layout.tsx with mobile-first sidebar that collapses to bottom tab bar on <768px."""
+def _generate_mobile_first_layout(entities: List[dict], project_name: str, home_path: str = "/") -> str:
+    """Generate Layout.tsx with mobile-first sidebar that collapses to bottom tab bar on <768px.
+
+    home_path: where the dashboard lives ('/dashboard' when '/' is the public landing page)."""
     icons_needed = {"LayoutDashboard", "LogOut"}
     for ent in entities:
         icons_needed.add(entity_icon(ent["table"]))
 
     nav_items: List[str] = [
-        "  { to: '/' as const, label: 'Dashboard', icon: 'LayoutDashboard' },",
+        f"  {{ to: '{home_path}' as const, label: 'Dashboard', icon: 'LayoutDashboard' }},",
     ]
     for ent in entities[:4]:  # Bottom nav shows max 4 items + more
         table = ent["table"]
@@ -247,7 +249,7 @@ def _generate_mobile_first_layout(entities: List[dict], project_name: str) -> st
         nav_items.append(f"  {{ to: '{route_path}' as const, label: '{label}', icon: '{icon}' }},")
 
     all_nav_items: List[str] = [
-        "  { to: '/' as const, label: 'Dashboard', icon: 'LayoutDashboard' },",
+        f"  {{ to: '{home_path}' as const, label: 'Dashboard', icon: 'LayoutDashboard' }},",
     ]
     for ent in entities:
         table = ent["table"]

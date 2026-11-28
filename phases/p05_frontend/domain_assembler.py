@@ -28,6 +28,8 @@ from aether_os.phases.p05_frontend.code_writer import (
     _generate_pagination, _generate_role_guard, _generate_skeleton,
 )
 from aether_os.phases.p05_frontend.approval_gates import run_gate2_preview, run_gate3_approval  # noqa: F401
+from aether_os.phases.p05_frontend.domain_pages import add_chat_route
+from aether_os.phases.p05_frontend.public_site import generate_public_app, shape_context, write_shaped_surfaces
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +93,6 @@ def write_scaffold_and_components(
     generate_login_page_fn: Any,
     generate_not_found_page_fn: Any,
     generate_customer_home_fn: Any,
-    generate_landing_page_fn: Any,
     generate_sse_hook_fn: Any,
     generate_use_websocket_hook_fn: Any,
     generate_customer_layout_fn: Any,
@@ -148,17 +149,26 @@ def write_scaffold_and_components(
     # Phase 2b: shadcn/ui-compatible component library
     write_ui_components_fn(src_dir)
 
-    # Phase 3: App.tsx skeleton
-    logger.info("p05: Writing App.tsx skeleton...")
-    write_with_guard_fn(src_dir / "App.tsx", generate_app_fn(entities, dual_portal=(layout_mode == "dual")))
+    # Phase 3: App.tsx skeleton — the app shape decides which routes need a login (KAN-263)
+    ctx = shape_context(data, entities)
+    logger.info("p05: Writing App.tsx (app_shape=%s, landing=%s)...", ctx["shape"], ctx["landing"])
+    if ctx["public"]:
+        _app_code = generate_public_app(ctx, entities)
+    elif ctx["landing"]:
+        _app_code = generate_app_fn(entities, dual_portal=False, landing=True)
+    else:
+        _app_code = generate_app_fn(entities, dual_portal=(layout_mode == "dual"))
+    write_with_guard_fn(src_dir / "App.tsx", _app_code)
     # User-facing surfaces written from fixed templates here (no model involved). Returned so
     # template_debt_pct counts them: it used to count the entity pages and the dashboard only.
-    template_surfaces = ["App.tsx", "pages/LoginPage.tsx", "pages/NotFoundPage.tsx"]
+    template_surfaces = ["App.tsx", "pages/NotFoundPage.tsx"]
 
-    # Phase 4: Core pages
-    write_with_guard_fn(src_dir / "pages" / "LoginPage.tsx", generate_login_page_fn(project_name, layout_mode=layout_mode))
+    # Phase 4: Core pages (a site with nothing to manage has no login at all)
+    if ctx["has_admin"]:
+        write_with_guard_fn(src_dir / "pages" / "LoginPage.tsx", generate_login_page_fn(project_name, layout_mode=layout_mode))
+        template_surfaces.append("pages/LoginPage.tsx")
     write_with_guard_fn(src_dir / "pages" / "NotFoundPage.tsx", generate_not_found_page_fn())
-    if layout_mode == "dual":
+    if layout_mode == "dual" and not ctx["public"]:      # a public site's '/' is its landing page
         write_with_guard_fn(
             src_dir / "pages" / "CustomerHome.tsx",
             generate_customer_home_fn(
@@ -168,19 +178,12 @@ def write_scaffold_and_components(
         )
         template_surfaces.append("pages/CustomerHome.tsx")
 
-    # Phase 4b: Landing page
-    if has_landing_page:
-        logger.info("p05: has_landing_page=True — generating LandingPage.tsx")
-        (src_dir / "pages").mkdir(parents=True, exist_ok=True)
-        _landing_code = generate_landing_page_fn(
-            project_name=project_name,
-            tagline=app_brand.get("tagline") or app_tagline or f"The smarter way to manage {domain.replace('_', ' ')}",
-            entities=entities,
-            domain=domain,
-            app_brand=app_brand,
-        )
-        write_with_guard_fn(src_dir / "pages" / "LandingPage.tsx", _landing_code)
-        template_surfaces.append("pages/LandingPage.tsx")
+    # Phase 4b: the landing page (routed at '/'), public list/form pages, the agent chat page
+    template_surfaces += write_shaped_surfaces(
+        src_dir, ctx, entities, project_name,
+        tagline=app_brand.get("tagline") or app_tagline or (data.get("summary") or "")[:200] or project_name,
+        features=[f for f in (data.get("key_features") or []) if isinstance(f, str)], write=write_with_guard_fn,
+    )
 
     # Phase 4c: SSE realtime hook
     if realtime_features:
@@ -195,13 +198,18 @@ def write_scaffold_and_components(
         write_with_guard_fn(src_dir / "hooks" / "useWebSocket.ts", generate_use_websocket_hook_fn())
 
     # Phase 5: Layout components
-    if layout_mode == "dual":
-        write_with_guard_fn(src_dir / "components" / "CustomerLayout.tsx", generate_customer_layout_fn(entities, project_name))
+    if not ctx["has_admin"]:
+        pass                                                   # public pages only: PublicLayout is the frame
+    elif layout_mode == "dual":
+        if not ctx["public"]:
+            write_with_guard_fn(src_dir / "components" / "CustomerLayout.tsx", generate_customer_layout_fn(entities, project_name))
+            template_surfaces.append("components/CustomerLayout.tsx")
         write_with_guard_fn(src_dir / "components" / "AdminLayout.tsx", generate_admin_layout_fn(entities, project_name))
         write_with_guard_fn(src_dir / "components" / "Layout.tsx", "export { AdminLayout as Layout } from './AdminLayout'\n")
-        template_surfaces += ["components/CustomerLayout.tsx", "components/AdminLayout.tsx"]
+        template_surfaces.append("components/AdminLayout.tsx")
     else:
-        _layout_code = generate_mobile_first_layout_fn(entities, project_name)
+        _layout_code = (generate_mobile_first_layout_fn(entities, project_name, home_path="/dashboard") if ctx["landing"]
+                        else generate_mobile_first_layout_fn(entities, project_name))
         write_with_guard_fn(src_dir / "components" / "Layout.tsx", _layout_code)
         template_surfaces.append("components/Layout.tsx")
 
@@ -297,13 +305,23 @@ def detect_layout_mode(
     domain: str,
     raw_input: str,
     has_customer_portal: Optional[bool],
+    data: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Resolve the layout mode from spec + domain signals.
+
+    The app shape comes first (KAN-263): a public site uses the dual layout's /admin area for its owner; an agent
+    app and a login-gated app with a landing page use the single layout (the landing page takes '/').
 
     Returns one of: "dual" | "admin" | "storefront".
     Priority: explicit designer_spec.layout_mode → design.layout →
               has_customer_portal flag → domain bucket → keyword scan → "dual".
     """
+    if data is not None:
+        ctx = shape_context(data, [])
+        if ctx["public"]:
+            return "dual"
+        if ctx["shape"] == "agent_app" or ctx["landing"]:
+            return "admin"
     if "layout_mode" in (designer_spec or {}):
         return designer_spec["layout_mode"]
 
@@ -365,6 +383,10 @@ async def assemble_domain_pages(
     Returns {"llm_count": N, "template_count": M} for template_debt_pct.
     """
 
+    _shape = shape_context(data or {}, entities)
+    if not _shape["has_admin"]:          # a marketing site without entities: no dashboard, no entity pages
+        logger.info("p05: app_shape=%s has no admin area: no dashboard or entity pages", _shape["shape"])
+        return {"llm_count": 0, "template_count": 0, "fallbacks": {}}
     logger.info("p05: Generating entity CRUD pages...")
     llm_count = 0
     template_count = 0
@@ -506,5 +528,8 @@ async def assemble_domain_pages(
         [e.get("name", e["table"]) + "Page" for e in entities],
         output_dir,
     )
-    write_domain_pages_fn(src_dir, domain, build_types)
+    if not _shape["public"]:     # feature pages (kanban, calendar, ...) belong to a signed-in app, not a public site
+        write_domain_pages_fn(src_dir, domain, build_types)
+    if _shape["shape"] == "agent_app":
+        add_chat_route(src_dir)
     return {"llm_count": llm_count, "template_count": template_count, "fallbacks": fallbacks}

@@ -293,3 +293,8 @@ def write_domain_pages(src_dir: Path, domain: str, build_types: List[str]) -> No
     except Exception as e:
         logger.warning("domain_pages: CommandPalette wiring failed: %s", e)
 
+
+def add_chat_route(src_dir: Path) -> None:
+    """agent_app (KAN-263): route ChatPage at /chat inside the signed-in layout and put it in the nav."""
+    _patch_app_tsx(src_dir / "App.tsx", [("chatRoute", "/chat", "ChatPage")])
+    _patch_layout_tsx(src_dir / "components" / "Layout.tsx", [("/chat", "Assistant", "MessageSquare")])
