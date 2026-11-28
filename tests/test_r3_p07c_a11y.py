@@ -39,10 +39,11 @@ def test_without_a_build_the_phase_is_deferred(tmp_path):
 
 def test_scan_that_errors_or_cannot_run_is_not_a_pass(project, monkeypatch):
     tmp_path, dist = project
-    res, _ = _run(tmp_path, monkeypatch, dist, {"ok": False, "error": "browser crashed"})
-    assert res["passed"] is False and res.get("skipped") is True
+    # a scan that did not run is FAILED with its cause, never "skipped" (KAN-281)
+    res, r = _run(tmp_path, monkeypatch, dist, {"ok": False, "error": "browser crashed"})
+    assert res["passed"] is False and "skipped" not in res and "browser crashed" in res["error"] and not r.success
     res, _ = _run(tmp_path, monkeypatch, dist, SandboxUnavailable("no docker"))
-    assert res["passed"] is False and "unavailable" in res["reason"]
+    assert res["passed"] is False and "unavailable" in res["error"]
 
 
 def test_scan_with_violations_fails_and_clean_scan_passes(project, monkeypatch):

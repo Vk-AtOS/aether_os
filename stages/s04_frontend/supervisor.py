@@ -82,6 +82,11 @@ def _merge_metadata(results: List[TaskResult]) -> Dict[str, Any]:
         for key, value in (result.metadata or {}).items():
             if value is not None:
                 merged[key] = value
+    # p05 reports the tables it built pages for as "entities" (a list of str). Stage metadata is merged into the run
+    # context, where "entities" is the spec's entity dicts: s07's e2e phase then crashed on `.get` of a str
+    # (KAN-281, run a39aae26). Renamed so it never replaces the spec.
+    if "entities" in merged:
+        merged["frontend_entity_tables"] = merged.pop("entities")
     return merged
 
 

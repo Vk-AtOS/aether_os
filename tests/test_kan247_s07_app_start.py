@@ -53,17 +53,25 @@ def test_verdict_fails_when_healing_is_exhausted():
     assert not rv.decide(meta)["passed"]
 
 
-def test_live_layers_failed_or_not_run_are_not_verified_but_do_not_fail_the_verdict():
+def test_perf_and_a11y_failed_or_not_run_are_not_verified_but_do_not_fail_the_verdict():
     tests = {"phases": {"performance_testing": {"success": True, "issues": []},
-                        "accessibility_testing": {"success": False, "issues": ["3 violations"]}},
-             "skipped_phases": ["e2e_testing: playwright missing"],
-             "perf_results": {"skipped": True, "data": {"reason": "no backend_port"}}}
+                        "accessibility_testing": {"success": False, "issues": ["3 violations"]},
+                        "e2e_testing": {"success": True, "issues": []}},
+             "perf_results": {"skipped": True, "data": {"reason": "no backend_port"}},
+             "e2e_results": {"passed": 3, "failed": 0}}
     v = rv.decide(_heal_meta(tests=tests))
     assert v["passed"]
     assert v["live_layers"]["performance_testing"].startswith("not run: no backend_port")
     assert v["live_layers"]["accessibility_testing"].startswith("failed: 3 violations")
-    assert v["live_layers"]["e2e_testing"].startswith("not run: e2e_testing: playwright missing")
-    assert len(v["not_verified"]) == 3
+    assert len(v["not_verified"]) == 2
+
+
+def test_a_live_phase_that_raised_is_failed_and_an_e2e_crash_fails_the_verdict():
+    # KAN-281: an e2e phase that raised used to read "not run" and s07 passed (run a39aae26)
+    tests = {"phases": {k: {"success": True, "issues": []} for k in ("performance_testing", "accessibility_testing")},
+             "skipped_phases": ["e2e_testing: playwright missing"]}
+    v = rv.decide(_heal_meta(tests=tests))
+    assert not v["passed"] and v["live_layers"]["e2e_testing"] == "failed: e2e_testing: playwright missing"
 
 
 def test_e2e_with_failing_tests_is_failed():

@@ -5,8 +5,9 @@ import logging
 import re
 import textwrap
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from aether_os.core.codegen.entities import normalise_entities
 from aether_os.core.run_app import safe_fs
 from aether_os.core.sandbox import phase_exec
 from aether_os.core.sandbox.browser_job import run_browser_job
@@ -20,30 +21,47 @@ FRONTEND_PORT, BACKEND_PORT = 5173, 8000
 
 logger = logging.getLogger(__name__)
 
+# run_browser_job's shape: (job, *, project, timeout) -> reply dict. Injectable so tests drive the phase with a fake.
+BrowserRunner = Callable[..., Awaitable[Dict[str, Any]]]
+
 
 def _build_fallback_e2e(project_name: str, frontend_url: str, entities: list) -> str:
-    entity_name = entities[0].get("name", "Item").lower() if entities else "item"
-    table = entities[0].get("table", entity_name + "s") if entities else "items"
+    """The deterministic spec: the page loads, /health answers, and a signed-up user can read every list.
+
+    The list checks log in first: the generated backend guards /api/<table>, so an anonymous GET answering 401 is
+    the expected behaviour and asserting "< 400" without a token failed on every app that had auth.
+    """
+    tables = json.dumps([e["table"] for e in entities if e.get("table")])
     return textwrap.dedent(f"""\
         import {{ test, expect }} from '@playwright/test';
 
         const BASE = '{frontend_url}';
+        const API = 'http://localhost:{BACKEND_PORT}';
+        const TABLES: string[] = {tables};
 
         test('homepage loads', async ({{ page }}) => {{
-          await page.goto(BASE);
-          await expect(page).toHaveTitle(/.*/);
+          const resp = await page.goto(BASE);
+          expect(resp && resp.status()).toBeLessThan(400);
+          await expect(page.locator('body')).not.toBeEmpty();
         }});
 
         test('health endpoint responds', async ({{ request }}) => {{
-          const resp = await request.get('http://localhost:8000/health');
+          const resp = await request.get(`${{API}}/health`);
           expect(resp.status()).toBe(200);
-          const body = await resp.json();
-          expect(body.status).toBe('ok');
         }});
 
-        test('API {table} list returns 2xx', async ({{ request }}) => {{
-          const resp = await request.get('http://localhost:8000/api/{table}');
-          expect(resp.status()).toBeLessThan(400);
+        test('a signed-up user can read every list', async ({{ request }}) => {{
+          const creds = {{ email: 'e2e-user@example.com', password: 'E2e-Check-2030!', name: 'E2E' }};
+          await request.post(`${{API}}/api/auth/register`, {{ data: creds }});
+          const login = await request.post(`${{API}}/api/auth/login`, {{ data: {{ email: creds.email, password: creds.password }} }});
+          expect(login.status()).toBe(200);
+          const body = await login.json();
+          const token = body.access_token || body.token;
+          expect(token).toBeTruthy();
+          for (const table of TABLES) {{
+            const resp = await request.get(`${{API}}/api/${{table}}`, {{ headers: {{ Authorization: `Bearer ${{token}}` }} }});
+            expect(resp.status(), `GET /api/${{table}}`).toBe(200);
+          }}
         }});
     """)
 
@@ -67,8 +85,10 @@ def _backend_spec(data: Dict[str, Any], root: Path):
     return None
 
 
-async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> TaskResult:
+async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path,
+              browser_runner: Optional[BrowserRunner] = None) -> TaskResult:
     output_dir.mkdir(parents=True, exist_ok=True)
+    runner = browser_runner or run_browser_job
 
     data = phase_input.input_data if hasattr(phase_input, "input_data") else {}
 
@@ -89,7 +109,9 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         )
 
     project_name: str = data.get("project_name", "App")
-    entities: list = data.get("entities", [])
+    # The context's "entities" may hold bare table names (s04 used to put p05's ["tasks", ...] there): read them
+    # through normalise_entities, never as dicts, or `.get` on a str crashes the phase (KAN-281, run a39aae26).
+    entities: list = normalise_entities(data.get("entities"), drop_auth_user=True)
     frontend_url = f"http://127.0.0.1:{FRONTEND_PORT}"
 
     # ── Generate e2e tests via LLM ────────────────────────────────────────────
@@ -104,6 +126,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             f"Entities: {json.dumps(entity_names)}.\n\n"
             "Tests should: load the homepage, check the API /health endpoint, "
             "verify list pages render without 500 errors, test basic navigation. "
+            "The API list endpoints (/api/<table>) need a bearer token: POST /api/auth/register then "
+            "POST /api/auth/login ({email, password}) and send 'Authorization: Bearer <access_token>'. "
             "Use @playwright/test with async/await. No external imports.\n\n"
             "Return ONLY the TypeScript test file. No markdown."
         )
@@ -136,6 +160,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
 
     # ── Run playwright if available ───────────────────────────────────────────
     run_results: Dict = {"test_file": str(test_file), "passed": 0, "failed": 0, "skipped": False}
+    issues: List[str] = []
 
     try:
         # The generated e2e spec is untrusted code and so is the app it drives: both run in the browser
@@ -147,7 +172,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         backend = _backend_spec(data, root)
         if backend:
             job["backend"] = backend
-        reply = await run_browser_job(job, project=output_dir, timeout=150)
+        reply = await runner(job, project=output_dir, timeout=150)
         if not reply.get("ok"):
             raise RuntimeError(reply.get("error") or "the browser job failed")
         output_text = safe_fs.read_text_or_none(root, out_json) or ""
@@ -161,14 +186,21 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         except Exception as e:
             logger.warning("p07d_e2e: could not parse playwright report JSON: %s", e)
             run_results["raw_output"] = output_text[-500:]
+            raise RuntimeError(f"no readable playwright report: {e}") from e
+        if run_results["passed"] + run_results["failed"] == 0:
+            raise RuntimeError("playwright ran no test")
 
         logger.info("[p07d] playwright done: %d passed, %d failed", run_results["passed"], run_results["failed"])
     except SandboxUnavailable:
         raise  # the generated spec was not run, and never will be on the host
     except Exception as exc:
-        logger.info("[p07d] playwright skipped: %s", exc)
-        run_results["skipped"] = True
-        run_results["reason"] = "the browser sandbox could not run the specs (see log)"
+        # The specs did not run: that is a failure with its cause, never "skipped" (skipped is only the declared
+        # no-frontend deferral above), or s07 reads an e2e layer that never ran as nothing to worry about.
+        logger.warning("[p07d] the e2e specs did not run: %s", exc)
+        run_results["error"] = f"the e2e specs did not run: {exc}"
+        issues.append(run_results["error"])
+    if run_results["failed"]:
+        issues.append(f"{run_results['failed']} of {run_results['passed'] + run_results['failed']} e2e test(s) failed")
 
     (output_dir / "e2e_summary.json").write_text(json.dumps(run_results, indent=2))
 
@@ -176,6 +208,6 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         output_path=str(test_file),
         confidence=0.72,
         metadata=run_results,
-        success=True,
-        issues=[],
+        success=not issues,
+        issues=issues,
     )

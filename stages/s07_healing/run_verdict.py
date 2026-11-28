@@ -8,7 +8,8 @@ running app instead, and are pure (the HTTP sender is injected) so tests can dri
   * every list endpoint of the spec (GET /api/<table>) answered with neither a 5xx nor a 404 (a 404 means the spec'd
     endpoint is missing; a 401/403 still proves the route exists and the app handled the request);
   * the healing loop did not end exhausted (unit tests still failing);
-  * the live tests that s06 defers here (performance, accessibility, e2e) ran and passed. One that did not run or
+  * the e2e tests, when they ran, passed (a phase that raised counts as failed, with the exception as reason);
+  * the other live tests that s06 defers here (performance, accessibility) ran and passed. One that did not run or
     failed does not block the gate, but is listed under "not_verified" so the run is never reported as fully passed.
 """
 from __future__ import annotations
@@ -130,15 +131,20 @@ def live_layer_status(consolidated: Optional[Dict[str, Any]]) -> Dict[str, str]:
     if consolidated.get("skipped"):
         why = consolidated.get("reason") or "skipped"
         return {key: f"not run: {why}" for key in LIVE_LAYERS}
-    errored = [str(i) for i in consolidated.get("skipped_phases") or []]
+    # A layer listed here RAISED (s06's consolidation calls these "skipped_phases"; s07 also writes them as
+    # "errored_phases"): it is failed with the exception as the reason. Read as "not run", the e2e phase crashing on
+    # every run (KAN-281, run a39aae26) looked like a test nobody needed.
+    errored = [str(i) for i in (consolidated.get("errored_phases") or consolidated.get("skipped_phases") or [])]
     per_layer = consolidated.get("phases") or {}
     out: Dict[str, str] = {}
     for key, meta_key in LIVE_LAYERS.items():
         crash = next((i for i in errored if i.startswith(key)), None)
         meta = consolidated.get(meta_key) or {}
         data = meta.get("data") if isinstance(meta.get("data"), dict) else {}
-        if crash or key not in per_layer:
-            out[key] = f"not run: {crash or 'no result'}"
+        if crash:
+            out[key] = f"failed: {crash}"
+        elif key not in per_layer:
+            out[key] = "not run: no result"
         elif meta.get("skipped") or data.get("skipped"):
             out[key] = f"not run: {data.get('reason') or meta.get('reason') or 'the test reported itself skipped'}"
         elif (not per_layer[key].get("success") or meta.get("passed") is False
@@ -174,6 +180,10 @@ def decide(heal_meta: Dict[str, Any]) -> Dict[str, Any]:
 
     layers = live_layer_status(hook.get("tests") if app_started else
                                {"skipped": True, "reason": "the app did not start"})
+    # e2e is the one live layer that drives the app the way its user does: when it ran and failed (or crashed),
+    # the app does not work for the user, so the verdict fails. perf / a11y failures stay "not verified".
+    if layers["e2e_testing"].startswith("failed"):
+        reasons.append(f"the end-to-end tests did not pass on the running app: {layers['e2e_testing'][8:300]}")
     not_verified = [f"{key}: {status}" for key, status in layers.items() if status != "passed"]
     return {
         "passed": not reasons,

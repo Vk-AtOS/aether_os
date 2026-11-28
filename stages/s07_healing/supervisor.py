@@ -30,8 +30,9 @@ REPAIR ATTEMPTS: up to 5 inside p07b (LLM repair, deterministic fallback on the 
 GATE: blocks (ends the run) when the app did not start and answer /health, a spec'd list endpoint returned a 5xx
       or 404, or healing ended with the unit tests still failing (stages/s07_healing/run_verdict.py, KAN-247).
       A static quality score never skips the app start: it can only skip the repair loop when the app then
-      starts and answers. The perf / a11y / e2e tests deferred here from s06 run against the started app; any that
-      did not run or failed are listed in metadata["not_verified"], which keeps the run from "completed".
+      starts and answers. The perf / a11y / e2e tests deferred here from s06 run against the started app; e2e that
+      failed or raised blocks the gate (KAN-281); any other that did not run or failed is listed in
+      metadata["not_verified"], which keeps the run from "completed".
 """
 from __future__ import annotations
 
@@ -265,8 +266,10 @@ async def _run_live_tests(phase_input: Any, memory_ctx: List[Dict], output_dir: 
             issues.append(f"{key}: {outcome}")
         else:
             results[key] = outcome
+    consolidated = _consolidate_results(results, issues)
+    consolidated["errored_phases"] = issues  # raised, so failed (run_verdict.live_layer_status), never "skipped"
     # json round-trip: the dict is dumped into self_healing.json by the healer
-    return json.loads(json.dumps(_consolidate_results(results, issues), default=str))
+    return json.loads(json.dumps(consolidated, default=str))
 
 
 def _build_repairs_list(meta: Dict[str, Any]) -> List[str]:
