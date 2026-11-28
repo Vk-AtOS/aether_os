@@ -7,7 +7,8 @@ back from the LLM so it can catch structural issues early.
 
 Rules implemented
 -----------------
-D1  Entity count must be 2–15 (0-1 = error, 16+ = warning).
+D1  Entity count must be 2–15 (0-1 = error, 16+ = warning); a marketing site / agent app may have 0-1, a content
+    site 1 (KAN-263).
 D2  No circular FK references — detected via DFS; circular = error.
 D3  Required fields on every entity: id-field present, at least one string/text
     field, and the entity must have a non-empty name (warning on missing).
@@ -24,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set
 
 from aether_os.core.codegen.table_names import resolve_ref
+from aether_os.core.codegen.app_shape import CONTENT_SITE, ZERO_ENTITY_SHAPES
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +177,7 @@ def _check_unique_hints(entity: dict, report: IRValidationReport) -> None:
 # Public API
 # ---------------------------------------------------------------------------
 
-def validate_domain_ir(ir: dict) -> IRValidationReport:
+def validate_domain_ir(ir: dict, app_shape: str = "") -> IRValidationReport:
     """Validate a raw domain IR dict before any downstream generation begins.
 
     Parameters
@@ -196,9 +198,13 @@ def validate_domain_ir(ir: dict) -> IRValidationReport:
     entities: list = ir.get("entities", [])
     entity_names_raw = _entity_names(ir)
 
-    # D1 — Entity count
+    # D1 — Entity count. A marketing site or an agent app needs none, a content site one (KAN-263).
     count = len(entities)
-    if count == 0:
+    if count == 0 and app_shape in ZERO_ENTITY_SHAPES:
+        pass
+    elif count == 1 and app_shape in ZERO_ENTITY_SHAPES | {CONTENT_SITE}:
+        pass
+    elif count == 0:
         report.add_error(
             "D1: IR contains 0 entities — pipeline will produce an empty app. "
             "Check requirements input and LLM availability."
@@ -291,6 +297,7 @@ def apply_validation_to_run(
     data: dict,
     errors: list,
     output_dir: "Path",
+    app_shape: str = "",
 ) -> "tuple[IRValidationReport, object | None]":
     """Run validate_domain_ir and handle fatal-error early-exit logic.
 
@@ -318,7 +325,7 @@ def apply_validation_to_run(
         instance that the caller must return immediately on fatal error.
     """
 
-    report = validate_domain_ir(raw_ir_dict)
+    report = validate_domain_ir(raw_ir_dict, app_shape=app_shape)
 
     generation_warnings: list = data.get("generation_warnings", [])
     if not isinstance(generation_warnings, list):

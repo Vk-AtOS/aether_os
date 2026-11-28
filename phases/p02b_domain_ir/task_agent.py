@@ -18,6 +18,7 @@ from aether_os.core.llm.client import get_llm_client
 from aether_os.core.domain_ir import IRClarifyingQuestion
 from aether_os.orchestrator.clarifying import apply_to_ir, requirement_suffix
 from aether_os.phases.base import TaskResult
+from aether_os.phases.p02b_domain_ir.shape_policy import allows_zero_entities, apply_shape_to_ir
 from aether_os.phases.p02b_domain_ir.ir_extractor import (
     _seed_entities,
     _build_ir_from_passes,
@@ -116,7 +117,8 @@ async def run(phase_input: Any, memory_ctx: list, output_dir: Path) -> TaskResul
     combined_result = p1  # single-pass: all four are the same dict
 
     # If the single call produced nothing, build a minimal stub from app_name
-    stub_used = not combined_result.get("entities")
+    # A marketing site or an agent app with no entity is complete: no invented placeholder entity (KAN-263).
+    stub_used = not combined_result.get("entities") and not allows_zero_entities(data)
     if stub_used:
         logger.warning("p02b: LLM produced no entities — building stub IR")
         p1 = build_stub_ir(app_name)
@@ -150,7 +152,8 @@ async def run(phase_input: Any, memory_ctx: list, output_dir: Path) -> TaskResul
     # ── Domain IR structural validation (dict-level, before DomainIR object) ──
     from aether_os.phases.p02b_domain_ir.validator import apply_validation_to_run as _apply_val
     _raw_ir_dict = combined_result if combined_result.get("entities") else (p1 or {})
-    _domain_report, _fatal = _apply_val(_raw_ir_dict, combined_result, p1, data, errors, output_dir)
+    _domain_report, _fatal = _apply_val(_raw_ir_dict, combined_result, p1, data, errors, output_dir,
+                                        app_shape=data.get("app_shape", ""))
     if _fatal is not None:
         return _fatal
 
@@ -164,11 +167,13 @@ async def run(phase_input: Any, memory_ctx: list, output_dir: Path) -> TaskResul
         logger.debug("p02b IR validator warning: %s", w)
 
     # --- Problem 25 fix: validate IR is not empty before saving ---
-    if not ir.entities:
+    if not ir.entities and not allows_zero_entities(data):
         raise ValueError(
             f"p02b: DomainIR is incomplete — no entities were extracted for app '{app_name}' "
             f"(domain={domain}). Check requirements input and LLM availability."
         )
+
+    apply_shape_to_ir(ir, data, requirements)   # app_shape + per-entity access policy travel in the IR
 
     # Save IR to disk
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -206,6 +211,8 @@ async def run(phase_input: Any, memory_ctx: list, output_dir: Path) -> TaskResul
             "stub_ir": stub_used,
             "pass_errors": errors,
             "domain_ir_path": str(ir_path),
+            "app_shape": ir.app_shape,
+            "access_policy": ir.access_policy,
             "domain_validation": _domain_report.as_dict(),
             "output": summary,
         },

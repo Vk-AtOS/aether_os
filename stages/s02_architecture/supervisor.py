@@ -41,6 +41,7 @@ from typing import Any, Dict, List
 
 from aether_os.orchestrator.clarifying import load_answers
 
+from aether_os.core.codegen.app_shape import ZERO_ENTITY_SHAPES
 from aether_os.core.errors import PipelineBlockedError
 from aether_os.phases.base import GateOutcome, PhaseBase, TaskResult
 from aether_os.phases.failure_reason import failure_issues
@@ -280,7 +281,7 @@ class ArchitectureStageSupervisor(PhaseBase):
         try:
             ir_data = json.loads(ir_path.read_text())
             entities = ir_data.get("entities", [])
-            if not entities:
+            if not entities and ir_data.get("app_shape") not in ZERO_ENTITY_SHAPES:   # KAN-263
                 return GateOutcome(
                     passed=False,
                     issues=["domain_ir.json contains no entities"],
