@@ -109,3 +109,22 @@ def test_tenant_filter_with_nested_parentheses_is_found():
     routes = _routes(src)
     assert _check_inv005_tenant_isolation(routes["t"]).status == "VERIFIED"
     assert _check_inv005_tenant_isolation(routes["u"]).status == "VIOLATED"
+
+
+def test_import_alias_of_an_auth_dependency_guards_the_route():
+    """The generated agent app imports `get_current_user as _current_user` (try/except for both layouts); prod run
+    49f7e345 was blocked at s05 because the alias was not recognised as authentication."""
+    src = """
+    try:
+        from auth import get_current_user as _current_user
+    except ImportError:
+        from src.auth import get_current_user as _current_user
+    router = APIRouter(prefix="/agent")
+    @router.post("/run")
+    async def run_agent(body: dict, user: dict = Depends(_current_user)): ...
+    from helpers import format_reply as _fmt
+    @router.get("/open")
+    async def open_route(x: str = Depends(_fmt)): ...
+    """
+    assert _inv1(src, "run_agent") == "VERIFIED"
+    assert _inv1(src, "open_route") != "VERIFIED"
