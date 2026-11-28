@@ -28,6 +28,7 @@ from aether_os.phases.p07b_self_healing.quality_helpers import (
 )
 from aether_os.core.error_registry import ErrorCategory
 from aether_os.phases.p07b_self_healing.patch_repair import heal_file, may_heal
+from aether_os.phases.p07b_self_healing.probe_ready import wait_until_serving
 from aether_os.core.run_app.safe_fs import safe_read_text, safe_write_text
 from aether_os.core.sandbox import phase_exec
 from aether_os.core.sandbox.runner import SandboxUnavailable
@@ -142,7 +143,9 @@ async def _run_inner(phase_input: Any, memory_ctx: List[Dict], output_dir: Path,
     _council_feedback: str = _input_data.get("council_feedback", "") if isinstance(_input_data, dict) else ""
 
     main_py = _find_file(project_dir, "main.py")
-    test_file = _find_file(project_dir, "test_*.py")
+    # The unit tests s06 wrote and ran (p07a metadata) are the ones to heal against; search only without them.
+    _s06_file = ((_input_data.get("test_results") or {}).get("test_file") if isinstance(_input_data, dict) else None)
+    test_file = Path(_s06_file) if _s06_file and Path(_s06_file).is_file() else _find_file(project_dir, "test_*.py")
 
     if not main_py or not test_file:
         result = {"success": True, "skipped": True, "reason": "No testable code found"}
@@ -466,20 +469,11 @@ async def _quality_probe(
              "--timeout-graceful-shutdown", "1"],
             cwd=backend_dir, port=probe_port, log_path=log_path, env=_env)
 
-        # Wait up to 10 s for the server to accept connections
-        _ready = False
-        for _ in range(20):
-            await asyncio.sleep(0.5)
-            try:
-                with socket.create_connection((phase_exec.app_host(), probe_port), timeout=0.3):
-                    _ready = True
-                    break
-            except OSError as sock_exc:
-                logger.debug("[p07b quality_probe] Waiting for server on port %d: %s", probe_port, sock_exc)
-
-        if not _ready:
-            logger.warning("[p07b quality_probe] Server did not start in 10s — skipping quality check")
-            return {"skipped": True, "reason": "server_startup_timeout"}
+        # Ready = the app answered HTTP (a published Docker port accepts TCP before the app listens).
+        _not_ready = await wait_until_serving(base_url, proc)
+        if _not_ready:
+            logger.warning("[p07b quality_probe] %s — skipping quality check", _not_ready)
+            return {"skipped": True, "reason": "server_startup_timeout", "detail": _not_ready}
 
         monitor = QualityMonitor(
             base_url=base_url,

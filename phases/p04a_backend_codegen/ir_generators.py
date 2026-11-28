@@ -16,8 +16,10 @@ CRUD, seed, and stats generators live in ir_generator_helpers.py (split for size
 from __future__ import annotations
 
 import re as _re
+from types import SimpleNamespace
 
 from aether_os.phases.p04a_backend_codegen.rule_grammar import parse_rule
+from aether_os.core.codegen.table_names import fk_target
 from aether_os.core.domain_ir import AetherType, DomainIR, IRField, SA_TYPE_MAP
 
 # Re-export crud/seed/stats generators so callers can import from here unchanged.
@@ -52,31 +54,15 @@ def _with_decimal(imports: str) -> str:
     return imports.replace(future, future + "from decimal import Decimal\n", 1)
 
 
-def _pluralise(word: str) -> str:
-    """English pluralisation for SQLAlchemy table names."""
-    w = word.lower()
-    if w.endswith("ies") or w.endswith("ses") or w.endswith("xes") or w.endswith("ches") or w.endswith("shes"):
-        return w  # already plural
-    if w.endswith("y") and len(w) > 1 and w[-2] not in "aeiou":
-        return w[:-1] + "ies"
-    if w.endswith("ss") or w.endswith("sh") or w.endswith("ch") or w.endswith("x") or w.endswith("z"):
-        return w + "es"
-    if w.endswith("s"):
-        return w  # already plural
-    return w + "s"
+def _fk_target(field: IRField, entities, where: str = "") -> tuple:
+    """(class, table) of the entity an FK points to: its real __tablename__, never a guessed plural (prod run:
+    SupportStaff is 'support_staff', and ForeignKey('support_staffs.id') broke the initial migration). The account
+    entity is always the `users` table p04a emits itself."""
+    cls, table = fk_target(entities or [], field.ref_entity, where)
+    return (cls, "users") if is_user_entity(SimpleNamespace(name=cls, table=table)) else (cls, table)
 
 
-def _ref_to_table_name(ref: str) -> str:
-    """Convert PascalCase entity ref to snake_case plural table name.
-    'Class' → 'classes', 'MembershipPlan' → 'membership_plans'
-    """
-    snake = "".join(
-        ["_" + c.lower() if c.isupper() else c for c in ref]
-    ).lstrip("_")
-    return _pluralise(snake)
-
-
-def _sa_column(field: IRField, domain: str = "") -> str:
+def _sa_column(field: IRField, domain: str = "", entities=(), where: str = "") -> str:
     """Return SQLAlchemy Column(...) definition for one IRField.
 
     domain: when set to a money domain (fintech/marketplace/erp), DECIMAL fields
@@ -95,8 +81,7 @@ def _sa_column(field: IRField, domain: str = "") -> str:
 
     # Build column type string
     if atype == AetherType.FK:
-        ref = field.ref_entity or "users"
-        table_name = _ref_to_table_name(ref)
+        table_name = _fk_target(field, entities, where)[1]
         col_type = f"Integer, ForeignKey('{table_name}.id')"
     elif atype == AetherType.EMAIL:
         col_type = "String(320)"
@@ -147,12 +132,22 @@ def _sa_column(field: IRField, domain: str = "") -> str:
     return f"    {field.name} = Column({', '.join(parts)}){phi_comment}"
 
 
-def _relationship_line(field: IRField) -> str | None:
-    """Return an ORM relationship() line for an FK field."""
+def _relationship_line(field: IRField, entities=(), taken: set | None = None) -> str | None:
+    """Return an ORM relationship() line for an FK field.
+
+    The attribute is named after the FK column (assignee_id -> assignee): naming it after the referenced entity
+    gave two FKs to Member (assignee_id, creator_id) the same attribute `member`, so the second silently replaced
+    the first. The class is the referenced entity's real class name.
+    """
     if field.type != AetherType.FK or not field.ref_entity:
         return None
-    # FIX 6: Add FK relationship fields to models
-    return f"    {field.ref_entity.lower()} = relationship('{field.ref_entity}', foreign_keys=[{field.name}], lazy='selectin')"
+    cls = _fk_target(field, entities)[0]
+    attr = field.name[:-3] if field.name.endswith("_id") and len(field.name) > 3 else field.ref_entity.lower()
+    if taken is not None:
+        while attr in taken:
+            attr += "_ref"
+        taken.add(attr)
+    return f"    {attr} = relationship('{cls}', foreign_keys=[{field.name}], lazy='selectin')"
 
 
 def _sql_check_constraints(entity_name: str, rules: list, columns: set | None = None) -> list:
@@ -260,11 +255,12 @@ def generate_models_py(ir: DomainIR, domain: str = "", multi_tenancy: bool = Fal
         lines.append("    id = Column(Integer, primary_key=True, index=True)")
         for f in fields:
             # Pass domain so column types respect domain pack constraints
-            lines.append(_sa_column(f, domain=domain))
+            lines.append(_sa_column(f, domain=domain, entities=ir.entities, where=f"{entity.name}.{f.name}"))
 
         # FIX 6: Add relationship fields
+        _taken = {f.name for f in fields} | set(_GENERATED_COLUMNS)
         for f in fields:
-            rel = _relationship_line(f)
+            rel = _relationship_line(f, ir.entities, _taken)
             if rel:
                 lines.append(rel)
 

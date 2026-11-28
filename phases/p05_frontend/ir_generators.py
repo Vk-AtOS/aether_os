@@ -13,6 +13,7 @@ LLM is still called for the DomainWidget (copy/UX wording).
 """
 from __future__ import annotations
 
+from aether_os.core.codegen.table_names import resolve_ref
 from aether_os.phases.p04a_backend_codegen.ir_client_fields import client_fields
 from aether_os.phases.p05_frontend.dashboard_stats import stats_dashboard_tsx
 from aether_os.core.domain_ir import AetherType, DomainIR, IREntity, IRField, TS_TYPE_MAP, ZOD_TYPE_MAP
@@ -65,10 +66,7 @@ def ir_to_p05_entities(ir: DomainIR) -> list[dict]:
             _ref_entity = f.ref_entity or ""
             if not _ref_entity and f.type == AetherType.FK and f.name.endswith("_id"):
                 _ref_entity = f.name[:-3].replace("_", " ").title().replace(" ", "")
-            _ref_table = (
-                "".join("_" + c.lower() if c.isupper() else c for c in _ref_entity).lstrip("_") + "s"
-                if _ref_entity else ""
-            )
+            _ref_table = _table_of(ir.entities, _ref_entity) if _ref_entity else ""
             fields.append({
                 "name": f.name,
                 "type": f.type,
@@ -284,8 +282,16 @@ _PASSWORD_FIELD_JSX = """      <div>
       </div>"""
 
 
-def generate_ir_entity_page(entity: IREntity) -> str:
-    """Generate a complete EntityPage.tsx with typed form fields from IR."""
+def _table_of(entities, ref: str) -> str:
+    """The API path segment (/api/<table>) of the entity `ref` names: its real table (SupportStaff ->
+    support_staff), the old `<snake>s` guess only for a reference that is no entity of the app."""
+    hit = resolve_ref(entities or [], ref)
+    return hit[1] if hit and hit[1] else "".join("_" + c.lower() if c.isupper() else c for c in ref).lstrip("_") + "s"
+
+
+def generate_ir_entity_page(entity: IREntity, entities=None) -> str:
+    """Generate a complete EntityPage.tsx with typed form fields from IR. entities: the app's IR entities, so FK
+    dropdowns query the referenced entity's real endpoint."""
     name = entity.name
     table = entity.table
     label = name.replace("_", " ")
@@ -312,9 +318,7 @@ def generate_ir_entity_page(entity: IREntity) -> str:
         fk_var_map[f.name] = data_var
         if ref not in seen_refs:
             seen_refs.add(ref)
-            ref_table = "".join(
-                "_" + c.lower() if c.isupper() else c for c in ref
-            ).lstrip("_") + "s"
+            ref_table = _table_of(entities, ref)
             fk_hook_lines.append(
                 f"  const {{ data: {data_var} }} = useQuery({{ queryKey: ['{ref_table}'], "
                 f"queryFn: () => api.get('/{ref_table}').then(r => r.data) }});"

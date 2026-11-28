@@ -1,6 +1,9 @@
 """KAN-256: generated pytest runs in a venv that has the app's requirements (stripe/boto3 imports used to crash
 collection on the base interpreter); KAN-245: the firewall systemd unit exists and is installed by the deploy scripts."""
+import re
 import subprocess
+import sys
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -56,8 +59,11 @@ def test_pytest_gets_the_installed_packages_on_pythonpath_and_network_is_only_fo
     assert len(pip) == 1 and pip[0].network is True
     last = runner.calls[-1]
     assert last.network is False and last.argv[0] == runner.base_python()
-    deps = [p for p in last.env["PYTHONPATH"].split(":") if ".deps-" in p]
-    assert deps and (Path(deps[0]) / "stripe").is_dir() and str(backend) in last.env["PYTHONPATH"]
+    # the packages reach the run through a sitecustomize that places them after the stdlib (not PYTHONPATH itself)
+    boot = [p for p in last.env["PYTHONPATH"].split(":") if p.endswith(".appdeps-boot")]
+    deps = re.search(r"_deps = '([^']+)'", (Path(boot[0]) / "sitecustomize.py").read_text()).group(1)
+    assert (Path(deps) / "stripe").is_dir() and str(backend) in last.env["PYTHONPATH"]
+    assert not [p for p in last.env["PYTHONPATH"].split(":") if re.search(r"\.deps-[0-9a-f]{16}$", p)]
     n = len(runner.calls)
     phase_exec.run_sync(["python3", "-m", "pytest", "tests"], cwd=backend, project=tmp_path)
     assert len(runner.calls) == n + 1                       # second run: no reinstall (same requirements)
@@ -241,3 +247,22 @@ def test_rejection_errors_never_echo_line_content():
     with pytest.raises(app_env.RequirementsRejected) as e:
         app_env.parse_requirements("fastapi\nSECRETPAYLOAD==../../etc\n")
     assert "line 2" in str(e.value) and "SECRETPAYLOAD" not in str(e.value)
+
+
+def test_the_app_packages_never_shadow_the_standard_library(tmp_path):
+    # Prod run fc377ca1: `import warnings` resolved to .deps-<hash>/sqlalchemy/testing/warnings.py. A deps dir with a
+    # stdlib-named module must not win, and the app's packages must still win over the base site-packages.
+    deps = tmp_path / ".deps-0123456789abcdef"
+    deps.mkdir()
+    (deps / "warnings.py").write_text("raise ImportError('shadowed the stdlib')\n")
+    (deps / "appdep.py").write_text("X = 1\n")
+    entry = app_env.deps_path_entry(tmp_path, str(deps))
+    code = ("import sys, warnings, appdep\n"
+            "i = sys.path.index(%r)\n"
+            "sp = [n for n, p in enumerate(sys.path) if p.endswith('site-packages')]\n"
+            "assert warnings.__file__.startswith(sys.base_prefix), warnings.__file__\n"
+            "assert not sp or i < sp[0], (i, sp)\n"
+            "print('OK')\n") % str(deps)
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": entry})
+    assert done.stdout.strip() == "OK", done.stderr[-800:]

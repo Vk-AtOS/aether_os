@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+from aether_os.core.codegen.table_names import resolve_ref
 from aether_os.core.domain_ir import AetherType, DomainIR
 
 _VALID_CARDINALITIES = {"one-to-one", "one-to-many", "many-to-one", "many-to-many"}
@@ -42,7 +43,6 @@ def validate(ir: DomainIR, fix: bool = True) -> ValidationResult:
     errors: list[str] = []
     warnings: list[str] = []
 
-    entity_names = {e.name.lower() for e in ir.entities}
     entity_names_pascal = {e.name for e in ir.entities}
 
     # V5 — unique entity names
@@ -100,14 +100,12 @@ def validate(ir: DomainIR, fix: bool = True) -> ValidationResult:
                         errors.append(
                             f"V1: FK field '{entity.name}.{f.name}' has no ref_entity"
                         )
-                elif f.ref_entity.lower() not in entity_names:
+                elif f.ref_entity not in entity_names_pascal:
                     if fix:
-                        # Try case-insensitive match
-                        match = next(
-                            (n for n in entity_names_pascal
-                             if n.lower() == f.ref_entity.lower()),
-                            None,
-                        )
+                        # The same lookup the generators use: entity name or table, case/underscore-insensitive
+                        # ('support_staff' -> SupportStaff), so the FK gets the entity's real table.
+                        _hit = resolve_ref(ir.entities, f.ref_entity)
+                        match = _hit[0] if _hit and _hit[0] in entity_names_pascal else None
                         if match:
                             f.ref_entity = match
                             warnings.append(
