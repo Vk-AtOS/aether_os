@@ -51,6 +51,7 @@ import itertools
 with TestClient(main.app, raise_server_exceptions=False) as c:
     r = c.post("/api/auth/login", json={"email": "admin@example.com", "password": os.environ["ADMIN_PASSWORD"]})
     admin = {"Authorization": "Bearer " + r.json()["access_token"]}
+    out["admin_content_create"] = c.post(PUBLIC_LIST, headers=admin, json=CONTENT).status_code   # no demo seed rows
     out["public_list"] = c.get(PUBLIC_LIST).status_code
     out["public_item_keys"] = sorted(c.get(PUBLIC_LIST).json()["items"][0]) if c.get(PUBLIC_LIST).json()["items"] else []
     out["admin_list_anon"] = c.get(FORM).status_code
@@ -73,8 +74,13 @@ out["public_routes"] = [list(r) for r in crud.PUBLIC_ROUTES]
 '''
 
 
+_CONTENT = {"/api/menu_items": {"name": "Rye", "price": "4.50", "owner_id": 7, "chef_email": "chef@example.com"},
+            "/api/services": {"title": "Checkup", "duration_minutes": 30}}
+
+
 def _policy(app, public_list, form, body, stolen):
-    head = f"PUBLIC_LIST, FORM, BODY, STOLEN = {public_list!r}, {form!r}, {body!r}, {stolen!r}\n"
+    head = (f"PUBLIC_LIST, FORM, BODY, STOLEN, CONTENT = {public_list!r}, {form!r}, {body!r}, {stolen!r}, "
+            f"{_CONTENT[public_list]!r}\n")
     return run_in_app(app, head + _POLICY_SCRIPT)
 
 
@@ -89,6 +95,7 @@ def test_content_site_serves_its_access_policy(tmp_path, monkeypatch, ir, public
     assert result.success, result
     assert result.metadata["app_shape"] == "content_site_with_admin"
     out = _policy(app, public_list, form, body, stolen)
+    assert out["admin_content_create"] == 201
     assert out["public_list"] == 200                       # a visitor reads the menu / the services
     assert out["admin_list_anon"] == 401 and out["admin_list_admin"] == 200     # submissions are the admin's
     assert out["anon_content_write"] == 401 and out["anon_update"] == 401 and out["anon_delete"] == 401
