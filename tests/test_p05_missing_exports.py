@@ -111,3 +111,15 @@ def test_a_name_the_module_imports_is_re_exported_not_redeclared(tmp_path):
     assert "export type { Member }" in api and "Member = any" not in api
     util = (root / "src/lib/util.ts").read_text()
     assert "export const cn" in util      # the file binds `join`, not `cn`: a stub is still needed
+
+
+def test_table_cells_accept_td_and_th_attributes(tmp_path):
+    # Run 0d635629: a model page's <TableCell colSpan={4}> failed tsc because the primitive typed its props as the
+    # generic HTMLAttributes, which has no colSpan. The appended primitives now use Td/ThHTMLAttributes.
+    root = _tree(tmp_path, {
+        "src/pages/TeamPage.tsx": "import { TableHead, TableCell } from '@/components/ui/Table'\n",
+        "src/components/ui/Table.tsx": part11._generate_ui_table()})
+    ensure_local_modules(root)
+    table = (root / "src/components/ui/Table.tsx").read_text()
+    assert re.search(r"TableCell = React.forwardRef<HTMLTableCellElement, React.TdHTMLAttributes<HTMLTableCellElement>>", table)
+    assert re.search(r"TableHead = React.forwardRef<HTMLTableCellElement, React.ThHTMLAttributes<HTMLTableCellElement>>", table)

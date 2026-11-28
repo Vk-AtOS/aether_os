@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from aether_os.core.codegen.import_convention import absolute_imports
 from aether_os.core.error_registry import ErrorCategory, get_registry
 from aether_os.core.repair_learning import BugClass, RepairEvent, learn_from_repair
 
@@ -132,17 +133,6 @@ def fix_seed_unique_violations(seed_content: str) -> Optional[str]:
 
 # ── Crud.py relative import fixer ────────────────────────────────────────────────
 
-_RELATIVE_IMPORT_RE = re.compile(
-    r'from\s*\.+\s*(\w)',  # from .foo or from ..foo
-    re.MULTILINE,
-)
-
-_RELATIVE_IMPORT_PLAIN_RE = re.compile(
-    r'import\s*\.+\s*(\w)',  # import .foo or import ..foo
-    re.MULTILINE,
-)
-
-
 def fix_crud_relative_imports(crud_content: str) -> Optional[str]:
     """Replace relative imports in crud.py with flat absolute imports.
 
@@ -162,11 +152,9 @@ def fix_crud_relative_imports(crud_content: str) -> Optional[str]:
         from database import get_db
     """
     original = crud_content
-
-    # from .foo → from foo / from ..foo → from foo
-    crud_content = _RELATIVE_IMPORT_RE.sub(r'from \1', crud_content)
-    # import .foo → import foo
-    crud_content = _RELATIVE_IMPORT_PLAIN_RE.sub(r'import \1', crud_content)
+    # The shared convention normaliser: the regex used here (`from\s*\.+\s*(\w)` -> `from \1`) turned
+    # `from .. import models` into the syntax error `from import models` (run 0d635629's repair wrote exactly that).
+    crud_content = absolute_imports(crud_content)
 
     if crud_content == original:
         return None

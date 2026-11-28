@@ -26,6 +26,7 @@ from aether_os.phases.p04b_business_logic.helpers import (
     recover_domain_ir,
 )
 
+from aether_os.core.codegen.import_convention import APP_IMPORT_RULES, absolute_imports
 from aether_os.phases.p04b_business_logic.import_check import import_error
 
 logger = logging.getLogger(__name__)
@@ -249,7 +250,7 @@ of the WorkflowState enum (refer to members as WorkflowState.NAME, never Workflo
 - Define transitions between states with actor and conditions
 - Define who can trigger each transition
 
-Generate a complete Python module `services/workflow_engine.py` with:
+Generate a complete Python module `workflow_engine.py` (a top-level module in the app's src/) with:
 1. A `WorkflowState` enum with all states
 2. A `WorkflowTransition` dataclass with: from_state, to_state, actor, condition, action
 3. A `WorkflowEngine` class with:
@@ -257,6 +258,7 @@ Generate a complete Python module `services/workflow_engine.py` with:
    - `async def transition(self, db, entity_type, entity_id, new_state, actor_role, actor_id)` — validates and applies transition
    - `def get_available_transitions(self, entity_type, current_state, actor_role)` — returns allowed next states
 
+{APP_IMPORT_RULES}
 {_security}
 
 Return ONLY valid Python code. No markdown fences, no explanation."""
@@ -267,7 +269,8 @@ Return ONLY valid Python code. No markdown fences, no explanation."""
             result_a = re.sub(r"\n?```\s*$", "", result_a.strip())
             try:
                 ast.parse(result_a)
-                workflow_engine_code = result_a
+                # The app's import convention, whatever the model wrote (run 0d635629: `from models.task import Task`)
+                workflow_engine_code = absolute_imports(result_a, "workflow_engine.py", src_dir)
                 logger.info("p04b: LLM workflow engine generated (%d chars)", len(workflow_engine_code))
             except SyntaxError as _syn:
                 logger.warning("p04b: LLM workflow engine SyntaxError: %s — using fallback", _syn)
@@ -277,7 +280,7 @@ Return ONLY valid Python code. No markdown fences, no explanation."""
     _wf_fallback = _FALLBACK_WORKFLOW_ENGINE.format(domain=domain, project_name=project_name)
     _wf_errs = _validate_python_output(workflow_engine_code, "workflow_engine.py")
     if not _wf_errs and workflow_engine_code != _wf_fallback:   # parses is not enough: it must import (run 32)
-        _imp = await import_error(workflow_engine_code, "workflow_engine", output_dir)
+        _imp = await import_error(workflow_engine_code, "workflow_engine", output_dir, src_dir)
         if _imp:
             _wf_errs = [f"workflow_engine.py: import fails: {_imp}"]
     if _wf_errs and workflow_engine_code != _wf_fallback:
@@ -323,6 +326,7 @@ Structure as a `BusinessRules` class with:
 - Methods raise `ValueError` with descriptive messages when rules are violated
 - Calculation methods return the computed value
 
+{APP_IMPORT_RULES}
 {_security}
 
 Return ONLY valid Python code. No markdown fences, no explanation."""
@@ -333,7 +337,7 @@ Return ONLY valid Python code. No markdown fences, no explanation."""
             result_b = re.sub(r"\n?```\s*$", "", result_b.strip())
             try:
                 ast.parse(result_b)
-                business_rules_code = result_b
+                business_rules_code = absolute_imports(result_b, "business_rules.py", src_dir)
                 logger.info("p04b: LLM business rules generated (%d chars)", len(business_rules_code))
             except SyntaxError as _syn2:
                 logger.warning("p04b: LLM business rules SyntaxError: %s — using fallback", _syn2)
@@ -345,7 +349,7 @@ Return ONLY valid Python code. No markdown fences, no explanation."""
     )
     _br_errs = _validate_python_output(business_rules_code, "business_rules.py")
     if not _br_errs and business_rules_code != _br_fallback:
-        _imp = await import_error(business_rules_code, "business_rules", output_dir)
+        _imp = await import_error(business_rules_code, "business_rules", output_dir, src_dir)
         if _imp:
             _br_errs = [f"business_rules.py: import fails: {_imp}"]
     if _br_errs and business_rules_code != _br_fallback:

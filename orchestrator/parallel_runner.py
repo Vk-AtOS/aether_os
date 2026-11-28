@@ -152,7 +152,8 @@ async def _run_one_phase_in_wave(
 
     except asyncio.TimeoutError:
         logger.warning("[parallel_runner] %s timed out after %.0fs", phase_name, timeout)
-        result = {"status": "timeout", "output_path": "", "artifacts": {}, "metadata": {}}
+        result = {"status": "timeout", "output_path": "", "artifacts": {}, "metadata": {},
+                  "error": f"{phase_name} did not finish within {int(timeout)}s and was stopped"}
         await update_state_fn(run_id, phase_name, "timeout")
         await emit_fn(
             {"type": "phase_complete", "phase": phase_name, "status": "timeout", "parallel": True},
