@@ -277,10 +277,22 @@ def apply_deterministic_fallback(project_dir: Path, entities: list, input_data: 
     except Exception as _fb_exc:
         logger.warning("p07b: fallback generator failed: %s", _fb_exc)
 
+def _not_app_code(rel_parts) -> bool:
+    """Installed packages and machine state, never the generated app: hidden dirs (.deps-<hash>, .pipwork-*,
+    .sandbox_home, .pytest_cache, .venv), site-packages, node_modules, caches."""
+    return any(part.startswith(".") or part in ("__pycache__", "node_modules", "venv", "site-packages", "dist-packages")
+               for part in rel_parts)
+
+
 def find_file(project_dir: Path, pattern: str) -> Optional[Path]:
-    _SKIP_DIRS = {"__pycache__", ".pytest_cache", "node_modules", ".venv", "venv", "p03_scaffolding"}
-    matches = [p for p in project_dir.rglob(pattern) if not any(part in _SKIP_DIRS for part in p.parts)]
-    if not matches:
-        matches = list(project_dir.rglob(pattern))
+    """The deepest match of `pattern` in the generated app (p04_backend/.../src beats the run root).
+
+    Prod run fc377ca1: the run's dependency dir `.deps-<hash>` holds sqlalchemy's own test suite, the deepest
+    `test_*.py` was sqlalchemy/testing/suite/test_*.py, and s07 "healed" against it - pytest from that dir imported
+    sqlalchemy/testing/warnings.py as `warnings` and failed 5 times while the app's 7 tests passed. Installed
+    packages are never searched now (also not as a fallback)."""
+    root = project_dir
+    candidates = [p for p in project_dir.rglob(pattern) if not _not_app_code(p.relative_to(root).parts[:-1])]
+    matches = [p for p in candidates if "p03_scaffolding" not in p.parts] or candidates
     matches.sort(key=lambda p: len(p.parts), reverse=True)
     return matches[0] if matches else None

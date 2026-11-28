@@ -142,7 +142,9 @@ async def _run_inner(phase_input: Any, memory_ctx: List[Dict], output_dir: Path,
     _council_feedback: str = _input_data.get("council_feedback", "") if isinstance(_input_data, dict) else ""
 
     main_py = _find_file(project_dir, "main.py")
-    test_file = _find_file(project_dir, "test_*.py")
+    # The unit tests s06 wrote and ran (p07a metadata) are the ones to heal against; search only without them.
+    _s06_file = ((_input_data.get("test_results") or {}).get("test_file") if isinstance(_input_data, dict) else None)
+    test_file = Path(_s06_file) if _s06_file and Path(_s06_file).is_file() else _find_file(project_dir, "test_*.py")
 
     if not main_py or not test_file:
         result = {"success": True, "skipped": True, "reason": "No testable code found"}
