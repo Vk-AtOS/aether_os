@@ -41,9 +41,10 @@ import json
 import logging
 import secrets
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from aether_os.core.run_app import safe_fs
+from aether_os.core.verify.run_spec import spec_entities
 from aether_os.phases.base import GateOutcome, PhaseBase, TaskResult
 from aether_os.stages.s07_healing.run_verdict import decide, httpx_sender, probe_endpoints
 
@@ -101,8 +102,8 @@ class HealingStageSupervisor(PhaseBase):
         # nobody had started (KAN-247). So: start + probe the app; only if that passes is healing skipped.
         _acc = phase_input.input_data if hasattr(phase_input, "input_data") and isinstance(phase_input.input_data, dict) else {}
 
-        async def _live_hook(port: int) -> Dict[str, Any]:
-            return await _live_checks(phase_input, memory_ctx, output_dir, port)
+        async def _live_hook(port: int, admin: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+            return await _live_checks(phase_input, memory_ctx, output_dir, port, admin)
 
         if _acc.get("s07_healing_done") and _unit_tests_green(_acc):
             probe_meta = await _probe_only(phase_input, output_dir, _live_hook)
@@ -163,13 +164,25 @@ async def _probe_only(phase_input: Any, output_dir: Path, live_hook) -> Dict[str
     return meta
 
 
-async def _live_checks(phase_input: Any, memory_ctx: List[Dict], output_dir: Path, port: int) -> Dict[str, Any]:
-    """Called by the probe while the app runs on `port`: spec'd endpoints first, then perf + a11y + e2e."""
+async def _live_checks(phase_input: Any, memory_ctx: List[Dict], output_dir: Path, port: int,
+                       admin: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Called by the probe while the app runs on `port`: spec'd endpoints first, then perf + a11y + e2e.
+
+    The access expectations come from the run context: expected_access (when a stage provides it), the
+    permission model and the spec's public_routes (stages/s07_healing/probe_access.py).
+    """
     from aether_os.core.sandbox import phase_exec
 
-    endpoints = await probe_endpoints(phase_exec.app_url(port), (phase_input.input_data or {}).get("entities", []),
-                                      httpx_sender, secrets.token_urlsafe(16))
+    ctx = phase_input.input_data or {}
+    endpoints = await probe_endpoints(
+        phase_exec.app_url(port), spec_entities(ctx), httpx_sender, secrets.token_urlsafe(16), admin=admin,
+        public_routes=ctx.get("public_routes"), expected_access=_dict_or_none(ctx.get("expected_access")),
+        permission_model=_dict_or_none(ctx.get("permission_model")))
     return {"endpoints": endpoints, "tests": await _run_live_tests(phase_input, memory_ctx, output_dir, port)}
+
+
+def _dict_or_none(value: Any) -> Optional[Dict[str, Any]]:
+    return value if isinstance(value, dict) else None
 
 
 def _run_validators(result: TaskResult, phase_input: Any) -> None:

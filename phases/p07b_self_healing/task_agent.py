@@ -35,8 +35,9 @@ from aether_os.core.sandbox.runner import SandboxUnavailable
 
 logger = logging.getLogger(__name__)
 
-# Called with the port of the live probe app while it is still running.
-LiveHook = Callable[[int], Awaitable[Dict[str, Any]]]
+# Called with the port of the live probe app while it is still running, and the bootstrap admin it was started with
+# ({"email", "password"}: the s07 probe logs in as that admin, KAN-281).
+LiveHook = Callable[[int, Dict[str, str]], Awaitable[Dict[str, Any]]]
 
 MAX_ATTEMPTS = 5
 TEST_TIMEOUT = 60
@@ -461,6 +462,11 @@ async def _quality_probe(
             if "=" in line and not line.startswith("#"):
                 k, v = line.split("=", 1)
                 _env[k.strip()] = v.strip()
+        # The app creates its first admin from these (templates_bootstrap). A generated .env may leave them empty;
+        # the platform then sets them for this run, so the probe knows a working admin login.
+        if not (_env.get("ADMIN_EMAIL") and _env.get("ADMIN_PASSWORD")):
+            _env.update({"ADMIN_EMAIL": "admin@example.com", "ADMIN_PASSWORD": probe_password})
+        admin = {"email": _env["ADMIN_EMAIL"], "password": _env["ADMIN_PASSWORD"]}
 
         log_path = backend_dir / "quality_probe.log"  # in the run dir: where the sandbox can write
         proc = await asyncio.to_thread(
@@ -477,8 +483,8 @@ async def _quality_probe(
 
         monitor = QualityMonitor(
             base_url=base_url,
-            admin_email="admin@example.com",
-            admin_password=probe_password,
+            admin_email=admin["email"],
+            admin_password=admin["password"],
             entities=entities,
         )
         results = await monitor.run_full_check()
@@ -490,7 +496,7 @@ async def _quality_probe(
         live_tests: Optional[Dict[str, Any]] = None
         if l1_passed and live_hook is not None:
             try:
-                live_tests = await live_hook(probe_port)
+                live_tests = await live_hook(probe_port, admin)
             except Exception as hook_exc:
                 logger.warning("[p07b quality_probe] live tests failed: %s", hook_exc)
                 live_tests = {"skipped": True, "reason": f"live_tests_error:{hook_exc}"}

@@ -5,8 +5,9 @@ start, record healing_passed=True and pass its gate unconditionally. These rules
 running app instead, and are pure (the HTTP sender is injected) so tests can drive them without the docker sandbox:
 
   * the app started: the probe's L1 (/health 200) passed;
-  * every list endpoint of the spec (GET /api/<table>) answered with neither a 5xx nor a 404 (a 404 means the spec'd
-    endpoint is missing; a 401/403 still proves the route exists and the app handled the request);
+  * every list endpoint of the spec (GET /api/<table>) answered a signed-up user with 2xx (403 only where the spec
+    says that user may not read it), declared public routes answered 200 without a token, and the bootstrap admin
+    read every list and round-tripped one row per entity (KAN-281: run a39aae26 passed with 403 on every list);
   * the healing loop did not end exhausted (unit tests still failing);
   * the e2e tests, when they ran, passed (a phase that raised counts as failed, with the exception as reason);
   * the other live tests that s06 defers here (performance, accessibility) ran and passed. One that did not run or
@@ -19,6 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from aether_os.core.codegen.entities import normalise_entities
+from aether_os.stages.s07_healing import probe_access as access
 
 logger = logging.getLogger(__name__)
 
@@ -71,11 +73,6 @@ async def httpx_sender(method: str, url: str, body: Optional[Any] = None,
         return resp.status_code, None
 
 
-def spec_list_paths(raw_entities: Any) -> List[str]:
-    """GET paths of the spec's entities, as the generated backend mounts them (/api/<table>, see p04a)."""
-    return [f"/api/{e['table']}" for e in normalise_entities(raw_entities, drop_auth_user=True) if e.get("table")]
-
-
 async def _login_token(base_url: str, send: Sender, password: str) -> str:
     """Register + log in a throw-away account so the list probes reach the handlers, not just the auth guard."""
     creds = {"email": _PROBE_EMAIL, "password": password, "name": "Probe"}
@@ -91,8 +88,14 @@ async def _login_token(base_url: str, send: Sender, password: str) -> str:
     return ""
 
 
-async def probe_endpoints(base_url: str, raw_entities: Any, send: Sender, password: str) -> Dict[str, Any]:
-    """GET /health and every spec'd list endpoint on the running app; passed only if each one answered properly."""
+async def probe_endpoints(base_url: str, raw_entities: Any, send: Sender, password: str, *,
+                          admin: Optional[Dict[str, str]] = None, public_routes: Any = None,
+                          expected_access: Optional[Dict[str, Any]] = None,
+                          permission_model: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """GET /health and every spec'd list endpoint on the running app; passed only if each one answered properly.
+
+    What "properly" means per status (401, 403, public routes, the admin round trip): stages/s07_healing/probe_access.
+    """
     checks: List[Dict[str, Any]] = []
     failures: List[str] = []
 
@@ -113,16 +116,36 @@ async def probe_endpoints(base_url: str, raw_entities: Any, send: Sender, passwo
 
     token = await _login_token(base_url, send, password)
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    paths = spec_list_paths(raw_entities)
-    for path in paths:
+    entities = [e for e in normalise_entities(raw_entities, drop_auth_user=True) if e.get("table")]
+    paths = [f"/api/{e['table']}" for e in entities]
+    for entity, path in zip(entities, paths):
         status = await _get(path, headers)
         if status is None:
             continue
         checks.append({"path": path, "status": status})
         if status >= 500 or status == 404:
             failures.append(f"GET {path} returned {status}")
+        elif not token and status in (401, 403):
+            failures.append(f"GET {path} returned {status}: the probe could not sign up and log in a user")
+        elif token and status == 401:
+            failures.append(f"GET {path} returned 401 with a fresh login token: the app does not accept its own token")
+        elif token and status == 403:
+            if access.default_user_may_read(entity, expected_access, permission_model):
+                failures.append(f"GET {path} returned 403 for a signed-up user the spec lets read {entity['name']}")
+        elif token and not 200 <= status < 300:
+            failures.append(f"GET {path} returned {status} for a signed-up user")
+
+    public: List[Dict[str, Any]] = []
+    for path in access.public_get_paths(public_routes, paths):
+        status = await _get(path, None)
+        public.append({"path": path, "status": status})
+        if status is not None and status != 200:
+            failures.append(f"public route GET {path} returned {status} without a token (the spec declares it public)")
+
+    admin_probe = await access.probe_admin(base_url, send, admin, entities)
+    failures += admin_probe["failures"]
     return {"passed": not failures, "checks": checks, "failures": failures,
-            "authenticated": bool(token), "spec_paths": paths}
+            "authenticated": bool(token), "spec_paths": paths, "public": public, "admin": admin_probe}
 
 
 def live_layer_status(consolidated: Optional[Dict[str, Any]]) -> Dict[str, str]:

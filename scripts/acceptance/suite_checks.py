@@ -9,6 +9,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+# Shared with the pipeline's s07 probe (KAN-281): one source for "a schema-valid body from the app's OpenAPI".
+from aether_os.core.verify.openapi_samples import body_for, find_ops, make_value  # noqa: F401
+from aether_os.core.verify.openapi_samples import resolve_schema as _resolve
+
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 METHODS = ("get", "post", "put", "patch", "delete")
 
@@ -51,73 +55,6 @@ def load_openapi(probe) -> Tuple[Optional[dict], str]:
             return r.body, ""
         tried.append(f"{p} -> {r.status or r.text[:60]}")
     return None, "no OpenAPI document: " + "; ".join(tried)
-
-
-def find_ops(spec: dict, regex: str, method: str, with_params: bool = False) -> List[str]:
-    """Paths whose name matches `regex` and that offer `method`; collection paths (no {param}) first, shortest first."""
-    rx = re.compile(regex, re.I)
-    paths = [p for p, ops in (spec.get("paths") or {}).items()
-             if rx.search(p) and method.lower() in ops and (with_params or "{" not in p)]
-    return sorted(paths, key=lambda p: (len(p), p))
-
-
-def _resolve(schema: Any, spec: dict, depth: int = 0) -> dict:
-    if not isinstance(schema, dict) or depth > 8:
-        return {}
-    if "$ref" in schema:
-        node: Any = spec
-        for part in schema["$ref"].lstrip("#/").split("/"):
-            node = node.get(part, {}) if isinstance(node, dict) else {}
-        return _resolve(node, spec, depth + 1)
-    for key in ("anyOf", "oneOf", "allOf"):
-        if schema.get(key):
-            opts = [o for o in schema[key] if o.get("type") != "null"] or schema[key]
-            return _resolve(opts[0], spec, depth + 1)
-    return schema
-
-
-def make_value(schema: Any, spec: dict, name: str = "", depth: int = 0) -> Any:
-    """A schema-valid sample value (required fields only for objects), so a POST fails for real reasons, not 422."""
-    s = _resolve(schema, spec)
-    if "enum" in s:
-        return s["enum"][0]
-    t, fmt, lname = s.get("type"), s.get("format", ""), name.lower()
-    if t == "string":
-        if fmt == "email" or "email" in lname:
-            return "acceptance@example.com"
-        if fmt in ("date-time", "datetime"):
-            return "2030-01-01T10:00:00"
-        if fmt == "date" or lname.endswith("date"):
-            return "2030-01-01"
-        if fmt == "time":
-            return "10:00:00"
-        if "phone" in lname:
-            return "+15550100"
-        if "password" in lname:
-            return "Acceptance-Check-2030!"
-        return "Acceptance check"
-    if t == "integer":
-        return max(int(s.get("minimum", 1)), 1)
-    if t == "number":
-        return max(float(s.get("minimum", 1.0)), 1.0)
-    if t == "boolean":
-        return True
-    if t == "array":
-        return [make_value(s.get("items", {}), spec, name, depth + 1)] if depth < 4 else []
-    if t == "object" or "properties" in s:
-        props, req = s.get("properties", {}), s.get("required", [])
-        return {k: make_value(v, spec, k, depth + 1) for k, v in props.items() if k in req}
-    return "Acceptance check"
-
-
-def body_for(spec: dict, path: str, method: str, overrides: Optional[dict] = None) -> Any:
-    op = (spec.get("paths", {}).get(path, {}) or {}).get(method.lower(), {})
-    content = ((op.get("requestBody") or {}).get("content") or {})
-    schema = (content.get("application/json") or next(iter(content.values()), {})).get("schema", {})
-    body = make_value(schema, spec)
-    if isinstance(body, dict):
-        body.update(overrides or {})
-    return body
 
 
 def _fill_params(path: str, value: str = "1") -> str:

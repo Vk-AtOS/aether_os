@@ -88,7 +88,12 @@ def _sender(statuses, seen):
             return 200, {"access_token": "tok"}
         if url.endswith("/api/auth/register"):
             return 201, {}
-        status = statuses.get(url.split("http://app")[1])
+        path = url.split("http://app")[1]
+        if method == "POST":                       # the admin round trip (KAN-281): create, then read back
+            return 201, {"id": 7}
+        if path.endswith("/7"):
+            return 200, {"id": 7}
+        status = statuses.get(path)
         if status is None:
             raise ConnectionError("refused")
         return status, []
@@ -98,12 +103,12 @@ def _sender(statuses, seen):
 def _run_probe(statuses):
     seen = []
     out = asyncio.run(rv.probe_endpoints("http://app", ["Task", {"name": "Project", "table": "projects"}, "User"],
-                                         _sender(statuses, seen), "pw"))
+                                         _sender(statuses, seen), "pw", admin={"email": "a@x.io", "password": "p"}))
     return out, seen
 
 
 def test_probe_hits_health_and_every_spec_list_endpoint_with_a_token():
-    out, seen = _run_probe({"/health": 200, "/api/tasks": 200, "/api/projects": 401})
+    out, seen = _run_probe({"/health": 200, "/api/tasks": 200, "/api/projects": 200})
     assert out["passed"] and out["authenticated"] and out["spec_paths"] == ["/api/tasks", "/api/projects"]
     assert ("GET", "http://app/api/tasks", "Bearer tok") in seen      # the handler is reached, not only the guard
 
