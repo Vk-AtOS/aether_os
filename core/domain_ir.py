@@ -236,6 +236,9 @@ class DomainIR:
     integrations: list[IRIntegration] = field(default_factory=list)
     clarifying_questions: list[IRClarifyingQuestion] = field(default_factory=list)
     clarifications: dict[str, str] = field(default_factory=dict)  # answers to clarifying questions (orchestrator/clarifying.py)
+    # KAN-263: what kind of app this is and who may do what (core/codegen/app_shape.py). "" = the login-gated default.
+    app_shape: str = ""
+    access_policy: dict[str, dict[str, Any]] = field(default_factory=dict)  # entity -> action -> public|authenticated|[roles]
     validated: bool = False
     ir_version: str = "1.0"
 
@@ -285,6 +288,8 @@ class DomainIR:
         ir.integrations = [IRIntegration(**i) for i in d.get("integrations", [])]
         ir.clarifying_questions = [IRClarifyingQuestion(**q) for q in d.get("clarifying_questions", [])]
         ir.clarifications = dict(d.get("clarifications") or {})
+        ir.app_shape = str(d.get("app_shape") or "")
+        ir.access_policy = dict(d.get("access_policy") or {})
         return ir
 
     # -----------------------------------------------------------------------
