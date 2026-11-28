@@ -73,8 +73,8 @@ def test_sign_up_role_is_never_privileged():
     m = role_model([{"role": "SuperAdmin", "entity": "Task", "actions": ["read"]},
                     {"role": "Editor", "entity": "Task", "actions": "crud"}], None, ENTITIES)
     assert m["grants"]["Task"]["delete"] == ["admin", "editor"] and m["grants"]["Project"]["read"] == ["admin"]
-    assert m["grants"]["Task"]["read"] == ["admin", "editor", "member", "superadmin"]   # (c) reads what a plain role reads
-    assert m["default_role"] == "member" and m["grants"]["Task"]["create"] == ["admin", "editor"]   # (c) read-only
+    assert m["grants"]["Task"]["read"] == ["admin", "editor", "reader", "superadmin"]   # (c) reads what a plain role reads
+    assert m["default_role"] == "reader" and m["grants"]["Task"]["create"] == ["admin", "editor"]   # (c) read-only
     m = role_model([{"role": "Owner", "entity": "Task", "actions": ["read"]},
                     {"role": "Clerk", "entity": "Task", "actions": ["read", "create"]},
                     {"role": "Reader", "entity": "Task", "actions": ["read"]}], None, ENTITIES)

@@ -27,7 +27,9 @@ ACTIONS = ("read", "create", "update", "delete")
 # A role whose name contains one of these is admin-like: never a sign-up role. It gets NO grant from its name:
 # only "admin" (the bootstrap role the platform creates) has full access; others get what the model grants.
 _ADMIN_LIKE = ("admin", "root", "owner", "super")
-SIGNUP_FALLBACK_ROLE = "member"
+# The platform's read-only sign-up role (rule c). Not "member": hand-written patterns (pipeline triggers,
+# multi-tenant invites, rbac hierarchy) grant "member" rights by name, so a fallback "member" would inherit them.
+SIGNUP_FALLBACK_ROLE = "reader"
 
 
 class UnusablePermissions(ValueError):
