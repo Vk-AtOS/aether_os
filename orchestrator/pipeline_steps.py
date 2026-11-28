@@ -211,7 +211,10 @@ async def run_phase(run: PipelineRun, phase_name: str):
         logger.warning(f"{phase_name} timed out, continuing")
         phase_timeout = timeout_box[0] if timeout_box else 0
         await run.pipeline._update_state(run_id, phase_name, "timeout")
-        run.results[phase_name] = {"status": "timeout", "output_path": ""}
+        # The reason reaches the run's final status ("needs_review: s04_frontend timeout: ..."); it read "no reason
+        # given" for run 0d635629's timed-out s04.
+        run.results[phase_name] = {"status": "timeout", "output_path": "",
+                                   "error": f"{phase_name} did not finish within {int(phase_timeout)}s and was stopped"}
         await fp.emit({"type": "phase_complete", "phase": phase_name, "status": "timeout"}, run_id=run_id)
         _bridge_call(run, "report_failure(timeout)",
                      ("report_failure", (phase_name, "Phase timed out"), {}),
