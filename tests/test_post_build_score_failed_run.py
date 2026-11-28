@@ -4,6 +4,7 @@ and recorded a 100-point GlobalPattern, because the static score only reads the 
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -28,13 +29,18 @@ def test_only_a_completed_run_gets_a_quality_score_and_a_pattern(db, tmp_path, m
     from aether_os.core.audit.ledger import DecisionLedger
     from aether_os.core.models import Organisation, Run
     import aether_os.core.projects as projects
-    import aether_os.core.quality.metrics as metrics
+    import aether_os.core.quality.score_async as score_async
     import aether_os.core.services.global_pattern_service as gps
 
     project = tmp_path / "proj"
     project.mkdir()
     monkeypatch.setattr(projects, "get_project_manager", lambda: SimpleNamespace(get_project_dir=lambda rid: project))
-    monkeypatch.setattr(metrics, "score_project", lambda d: SimpleNamespace(total=100, details={}))
+    scored_on = []
+
+    def score(d):
+        scored_on.append(threading.current_thread() is threading.main_thread())
+        return SimpleNamespace(total=100, details={})
+    monkeypatch.setattr(score_async, "score_project", score)
     patterns = []
 
     async def record(**kw):
@@ -54,3 +60,4 @@ def test_only_a_completed_run_gets_a_quality_score_and_a_pattern(db, tmp_path, m
     score = asyncio.run(scenario())
     assert (score == 100) is scored and (score is None) is (not scored)
     assert bool(patterns) is scored
+    assert scored_on == ([False] if scored else [])     # once, and off the event loop's thread
