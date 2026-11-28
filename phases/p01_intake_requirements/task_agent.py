@@ -6,7 +6,11 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
+from aether_os.core.codegen.app_shape import LANDING_PAGE_KEY
 from aether_os.phases.base import TaskResult
+from aether_os.phases.p01_intake_requirements.shape_decision import (
+    apply_shape_to_contract, decide_app_shape, merge_intake,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +67,11 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             '    "key_features": ["feature1", "feature2"],\n'
             '    "target_users": "description of end users",\n'
             '    "estimated_complexity": "small|medium|large",\n'
-            '    "requires_landing_page": false,\n'
+            '    "app_shape": "one of: marketing_site (content pages + optional contact form, no accounts), '
+            'content_site_with_admin (public menu/catalog/services + public contact/booking/order forms, an admin '
+            'manages content), saas_app (users sign in to use the app), internal_tool (staff-only), agent_app (chat '
+            'with an AI agent that uses tools)",\n'
+            '    "has_landing_page": false,\n'
             '    "realtime_requirements": ["entity or feature name that needs live updates"]\n'
             '  },\n'
             '  "contract": {\n'
@@ -105,11 +113,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         intake_record = combined.get("intake") or {}
         contract_profile = combined.get("contract") or {}
         requirements_doc = combined.get("requirements") or {}
-        if intake_record:
-            phase_input.input_data.update({
-                k: v for k, v in intake_record.items()
-                if k not in phase_input.input_data or not phase_input.input_data[k]
-            })
+        merge_intake(phase_input.input_data, intake_record)    # model values replace gateway defaults (KAN-265)
         if requirements_doc.get("entities"):
             phase_input.input_data["entities"] = requirements_doc["entities"]
         if requirements_doc.get("api_endpoints"):
@@ -131,8 +135,6 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         # New intake-level fields
         if intake_record.get("app_tagline"):
             phase_input.input_data["app_tagline"] = intake_record["app_tagline"]
-        if "requires_landing_page" in intake_record:
-            phase_input.input_data["requires_landing_page"] = bool(intake_record["requires_landing_page"])
         if intake_record.get("realtime_requirements") is not None:
             phase_input.input_data["realtime_requirements"] = intake_record["realtime_requirements"]
 
@@ -147,6 +149,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         logger.warning("[p01] combined LLM call failed: %s — using deterministic fallback", exc)
         intake_record = {"project_name": "App", "domain": domain, "summary": raw_input[:200]}
         requirements_doc = {"functional_requirements": [raw_input[:500]]}
+    # KAN-263: the app shape (and the landing flag, build_types) is decided here, model answer first, heuristics after.
+    _shape = decide_app_shape(phase_input.input_data, intake_record, requirements_doc.get("entities") or [], raw_input)
 
     # ── Build project_contract (LLM-inferred + safe defaults) ────────────────
     contract: dict = {
@@ -218,6 +222,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         tenant_isolation = "none"
     contract["commercial_defaults"]["tenant_isolation_model"] = tenant_isolation
     phase_input.input_data["tenant_isolation_model"] = tenant_isolation
+    apply_shape_to_contract(phase_input.input_data, contract, _shape)
+    tenant_isolation = contract["commercial_defaults"]["tenant_isolation_model"]
 
     # ── Record architectural decisions for downstream phases ──────────────────
     # Delegated to gate_engine to keep task_agent.py under 350 lines.
@@ -263,7 +269,9 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     _new_fields = {
         "user_personas": phase_input.input_data.get("user_personas", []),
         "app_tagline": phase_input.input_data.get("app_tagline", ""),
-        "requires_landing_page": phase_input.input_data.get("requires_landing_page", False),
+        LANDING_PAGE_KEY: phase_input.input_data.get(LANDING_PAGE_KEY, False),
+        "app_shape": _shape, "app_shape_reason": phase_input.input_data.get("app_shape_reason", ""),
+        "build_types": phase_input.input_data.get("build_types", []),
         "realtime_requirements": phase_input.input_data.get("realtime_requirements", []),
         "tenant_isolation_model": phase_input.input_data.get("tenant_isolation_model", "none"),
     }
