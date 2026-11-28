@@ -321,13 +321,16 @@ def test_fallback_backend_denies_by_default_and_ignores_role_name_case(tmp_path,
     # covered an action, and require_role/require_admin compared role names case-sensitively. The model here
     # grants only Customer read to "Manager" and nothing on Invoice; a plain user must get nothing, the seeded
     # admin everything, and a role written "ADMIN" must still be admin.
+    # KAN-279: sign-up now gets the model's lowest working role (here Manager, the only non-admin role), so the
+    # new user reads Customer - and still gets nothing the model does not grant.
     monkeypatch.setenv("ENVIRONMENT", "test")
     pm = {"roles": ["Manager"], "permissions": {"Manager": {"Customer": ["read"]}}}
     _, app = generate(tmp_path, domain="crm", use_ir=False, monkeypatch=monkeypatch, permission_model=pm)
     r = run_app(app, "customers,invoices")
     assert r["register"] == 201 and r["admin_login"] == 200, r
+    assert r["user_list_customers"] == 200 and r["user_list_invoices"] == 403, r
     for ent in ("customers", "invoices"):
-        assert r[f"user_list_{ent}"] == 403 and r[f"user_create_{ent}"] == 403, (ent, r)
+        assert r[f"user_create_{ent}"] == 403, (ent, r)
         assert r[f"admin_create_{ent}"] == 201 and r[f"admin_list_{ent}"] == 200, (ent, r)
         assert r[f"user_delete_{ent}"] == 403 and r[f"admin_delete_{ent}"] == 204, (ent, r)
     guard = (app / "src" / "auth.py").read_text()

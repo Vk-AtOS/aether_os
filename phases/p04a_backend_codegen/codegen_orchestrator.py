@@ -294,6 +294,7 @@ def run_ir_fastpath(
     multi_tenancy: bool,
     entities: List[Dict[str, Any]],
     access_policy: Dict[str, Any] | None = None,
+    roles_model: Dict[str, Any] | None = None,
 ) -> Tuple[str, str, str, str, List[Dict[str, Any]]]:
     """Generate models, schemas, stats, seed, and CRUD from domain_ir.json.
 
@@ -368,6 +369,7 @@ def run_ir_fastpath(
             workflow_transitions=_workflow_transitions or None,
             multi_tenancy=multi_tenancy,
             access_policy=access_policy,
+            roles=roles_model,
         )
 
     except Exception as _ir_exc:

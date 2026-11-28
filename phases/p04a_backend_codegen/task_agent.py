@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from aether_os.core.codegen.app_shape import PUBLIC_SHAPES, needs_backend, resolve_shape
 from aether_os.core.codegen.entities import normalise_entities, templates_first_enabled
+from aether_os.core.codegen.permissions import generated_roles_py, role_model
 from aether_os.core.sandbox.runner import SandboxUnavailable
 from aether_os.phases.base import TaskResult
 from aether_os.core.errors import PipelineBlockedError
@@ -142,6 +143,12 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         data.update({k: _meta[k] for k in ("backend_kind", "backend_skipped_reason", "public_routes")})
         return TaskResult(output_path=str(output_dir), confidence=0.95, confidence_reason=_NO_BACKEND,
                           metadata=_meta, success=True)
+    # KAN-279: one role model for the IR and the fallback CRUD, the roles module and (via data) the frontend.
+    roles_model = role_model(_shape_ir.get("permissions") or [], data.get("permission_model"),
+                             _shape_ir.get("entities") or entities)
+    data["role_model"] = roles_model
+    logger.info("[p04a] role model from %s: roles=%s sign-up role=%s", roles_model["source"], roles_model["roles"],
+                roles_model["default_role"])
     if app_shape in PUBLIC_SHAPES and multi_tenancy:
         multi_tenancy = False     # anonymous visitors have no org: tenant scoping would hide every row from them
         logger.info("[p04a] multi_tenancy off: app_shape=%s serves anonymous visitors", app_shape)
@@ -181,7 +188,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     (src_dir / "rate_limiter.py").write_text(_RATE_LIMITER_PY)
     (routers_dir / "__init__.py").write_text(_ROUTERS_INIT_PY)
     (routers_dir / "auth.py").write_text(_AUTH_ROUTER_PY)
-    (routers_dir / "users.py").write_text(_USERS_ROUTER_PY)   # KAN-224: admin users API the generated UI calls
+    (routers_dir / "users.py").write_text(_USERS_ROUTER_PY)
+    (src_dir / "roles.py").write_text(generated_roles_py(roles_model))   # assignable roles + the sign-up role   # KAN-224: admin users API the generated UI calls
 
     generated_via = "deterministic"
     models_code = ""
@@ -206,6 +214,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             multi_tenancy=multi_tenancy,
             entities=entities,
             access_policy=access_policy,
+            roles_model=roles_model,
         )
 
     # ── Step 2: Deterministic generation (zero LLM calls in p04a) ────────────
@@ -273,14 +282,14 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             logger.warning("[p04a] no domain IR: access policy for %s not applied, all routes need a login",
                            sorted(access_policy))
         crud_code = _fallback_crud_routers(
-            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model
+            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model, roles_model=roles_model
         )
     try:
         compile(crud_code, "crud.py", "exec")
     except SyntaxError as _syn:
         logger.warning("[p04a] SyntaxError in crud.py: %s — using fallback", _syn)
         crud_code = _fallback_crud_routers(
-            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model
+            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model, roles_model=roles_model
         )
     # Ensure all_routers is always present — may be missing from IR-generated code
     if "all_routers" not in crud_code:
@@ -459,6 +468,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             "smoke_test": smoke,
             "project_name": project_name,
             "app_shape": app_shape,
+            "role_model": roles_model,
             "public_routes": public_routes,
             "backend_kind": "full",
             "multi_tenancy": multi_tenancy,

@@ -23,6 +23,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from aether_os.core.codegen.permissions import normalise_permissions
+
 
 # ---------------------------------------------------------------------------
 # Universal Aether Type System
@@ -275,7 +277,9 @@ class DomainIR:
         ]
         ir.relationships = [IRRelationship(**r) for r in d.get("relationships", [])]
         ir.business_rules = [IRBusinessRule(**r) for r in d.get("business_rules", [])]
-        ir.permissions = [IRPermission(**p) for p in d.get("permissions", [])]
+        # KAN-279: rows with other key names or empty values are normalised or dropped, never kept empty.
+        _rows, _ = normalise_permissions(d.get("permissions") or [], d.get("entities") or [])
+        ir.permissions = [IRPermission(role=p["role"], entity=p["entity"], actions=p["actions"]) for p in _rows]
         ir.workflows = [
             IRWorkflow(
                 name=w["name"], trigger=w.get("trigger", ""), entity=w.get("entity", ""),

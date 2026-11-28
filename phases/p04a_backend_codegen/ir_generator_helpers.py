@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from aether_os.core.codegen.stats_fields import DONE_STATUSES, overdue_fields, stage_slug
 from aether_os.core.codegen.app_shape import PUBLIC
+from aether_os.core.codegen.permissions import DEFAULT_ROLE_MODEL as _DEFAULT_ROLE_MODEL, role_model
 from aether_os.core.domain_ir import AetherType, DomainIR, IREntity
 from aether_os.phases.p04a_backend_codegen.public_access import (
     entity_access, public_create_lines, public_read_lines, public_routes_lines,
@@ -42,35 +43,15 @@ import models, schemas
 
 _ACTIONS = ("read", "create", "update", "delete")
 
-# Default role model for an IR that defines no permissions (decision D1): admin everything, member and
-# user read+create+update, viewer read, delete admin-only. Also used by the fallback generator.
-DEFAULT_ROLE_MODEL = {
-    "read": ["admin", "member", "user", "viewer"],
-    "create": ["admin", "member", "user"],
-    "update": ["admin", "member", "user"],
-    "delete": ["admin"],
-}
+# One role model (core/codegen/permissions.py, KAN-279): valid IR permissions, else the p02c model, else D1.
+DEFAULT_ROLE_MODEL = _DEFAULT_ROLE_MODEL
 
 
-def _role_sets(ir: DomainIR, entity_name: str) -> dict:
-    """
-    Build per-action allowed-role sets from ir.permissions for one entity.
-    Returns: {"read": ["admin","manager"], "create": ["admin"], ...}
-
-    Deny by default once the IR defines a permission model at all: an action that no grant covers is
-    admin-only, and admin is always allowed. Before, an entity or action without a grant had NO guard,
-    so any signed-in user could create and delete it (KAN-169). When the IR defines no permissions
-    anywhere, DEFAULT_ROLE_MODEL applies (it used to allow every signed-in user everything).
-    """
-    if not ir.permissions:
-        return {k: list(v) for k, v in DEFAULT_ROLE_MODEL.items()}
-    mapping: dict = {a: {"admin"} for a in _ACTIONS}
-    for perm in ir.permissions:
-        if perm.entity.lower() != entity_name.lower():
-            continue
-        for action in perm.actions:
-            mapping.setdefault(str(action).lower(), {"admin"}).add(str(perm.role).lower())
-    return {k: sorted(v) for k, v in mapping.items()}
+def _role_sets(ir: DomainIR, entity_name: str, model: dict | None = None) -> dict:
+    """Per-action allowed roles for one entity, from the app's role model (never "admin only" because the IR
+    listed empty permission rows: prod run a39aae26)."""
+    model = model or role_model(ir.permissions, None, ir.entities)
+    return {k: list(v) for k, v in model["grants"].get(entity_name, {a: ["admin"] for a in _ACTIONS}).items()}
 
 
 def _role_guard(roles: list) -> list:
@@ -249,7 +230,7 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
 
 
 def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, multi_tenancy: bool = False,
-                     access_policy: dict | None = None) -> str:
+                     access_policy: dict | None = None, roles: dict | None = None) -> str:
     """Generate complete routers/crud.py from DomainIR.
 
     Args:
@@ -263,8 +244,9 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
             Public actions get handlers without an auth dependency (public_access.py) and are listed in PUBLIC_ROUTES.
     """
     policy = ir.access_policy if access_policy is None else access_policy
+    roles = roles or role_model(ir.permissions, None, ir.entities)      # roles: core.codegen.permissions.role_model
     domain_entities = [e for e in ir.entities if not is_user_entity(e)]
-    accesses = {e.name: entity_access(policy, e, _role_sets(ir, e.name)) for e in domain_entities}
+    accesses = {e.name: entity_access(policy, e, _role_sets(ir, e.name, roles)) for e in domain_entities}
     public: list = []
     for e in domain_entities:
         if accesses[e.name]["read"] == PUBLIC:
@@ -298,7 +280,7 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
     ]
 
     for entity in domain_entities:
-        role_map = _role_sets(ir, entity.name)
+        role_map = _role_sets(ir, entity.name, roles)
         entity_transitions = (workflow_transitions or {}).get(entity.name)
         lines.extend(_entity_router_with_rbac(entity, role_map, transitions=entity_transitions, multi_tenancy=multi_tenancy,
                                               access=accesses[entity.name]))
