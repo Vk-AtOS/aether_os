@@ -209,3 +209,26 @@ def app_packages(runner: SandboxRunner, root: Path, cwd: Path, env: Mapping[str,
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         logger.warning("sandbox: no app packages for tests (%s): %s", req, exc)
         return None
+
+
+_BOOT = '''"""AetherOS: put the app's packages after the standard library (written by core/sandbox/app_env.py)."""
+import sys
+_deps = {deps!r}
+if _deps not in sys.path:
+    _at = next((i for i, p in enumerate(sys.path) if p.endswith(("site-packages", "dist-packages"))), len(sys.path))
+    sys.path.insert(_at, _deps)
+'''
+
+
+def deps_path_entry(root: Path, deps: str) -> str:
+    """The PYTHONPATH entry that makes `deps` importable WITHOUT putting it ahead of the standard library.
+
+    PYTHONPATH entries come before the stdlib in sys.path, so a .deps-<hash> directory on PYTHONPATH could shadow a
+    stdlib module (prod run fc377ca1 failed on `import warnings` resolving to sqlalchemy/testing/warnings.py). The
+    entry is instead a directory holding only a sitecustomize.py that inserts `deps` just before site-packages: the
+    stdlib still wins, the app's pinned packages still win over the base interpreter's.
+    """
+    boot = Path(root) / ".appdeps-boot"
+    safe_fs.safe_makedirs(Path(root), boot)
+    safe_fs.safe_write_text(Path(root), boot / "sitecustomize.py", _BOOT.format(deps=str(deps)))
+    return str(boot)

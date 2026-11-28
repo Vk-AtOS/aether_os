@@ -84,8 +84,9 @@ def run_sync(argv: Sequence[str], *, cwd: Path, project: Optional[Path] = None,
     if not network and app_env.is_pytest(argv):
         # Tests import what the app's requirements.txt lists (stripe, boto3...): run them in the run's venv (KAN-256).
         deps = app_env.app_packages(runner, root, Path(cwd), full_env)
-        if deps:
-            full_env["PYTHONPATH"] = os.pathsep.join(p for p in (full_env.get("PYTHONPATH"), deps) if p)
+        if deps:   # after the stdlib, not ahead of it (a dependency dir must never shadow `warnings` & co.)
+            full_env["PYTHONPATH"] = os.pathsep.join(
+                p for p in (full_env.get("PYTHONPATH"), app_env.deps_path_entry(root, deps)) if p)
     done = runner.run(resolved, run_dir=root, cwd=Path(cwd), env=full_env, timeout=timeout, network=network)
     if text:
         return subprocess.CompletedProcess(done.args, done.returncode,
