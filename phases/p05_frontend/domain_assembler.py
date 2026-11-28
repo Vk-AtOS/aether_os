@@ -29,6 +29,7 @@ from aether_os.phases.p05_frontend.code_writer import (
 )
 from aether_os.phases.p05_frontend.approval_gates import run_gate2_preview, run_gate3_approval  # noqa: F401
 from aether_os.phases.p05_frontend.domain_pages import add_chat_route
+from aether_os.phases.p05_frontend.role_access import app_role_model, generate_permissions_ts
 from aether_os.phases.p05_frontend.public_site import generate_public_app, shape_context, write_shaped_surfaces
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,8 @@ def write_scaffold_and_components(
     write_with_guard_fn(src_dir / "lib" / "auth.ts", generate_auth_ts_fn())
     write_with_guard_fn(src_dir / "lib" / "api.ts", generate_api_fn(entities, route_map))
     write_with_guard_fn(src_dir / "lib" / "utils.ts", generate_lib_utils_fn())
+    # KAN-279: the role model the API enforces decides the nav and the route guards too
+    write_with_guard_fn(src_dir / "lib" / "permissions.ts", generate_permissions_ts(app_role_model(data, entities), entities))
     write_with_guard_fn(src_dir / "types" / "index.ts", generate_types_fn(entities))
 
     # Phase 2b: shadcn/ui-compatible component library

@@ -33,6 +33,8 @@ def _generate_app(entities: List[dict], dual_portal: bool = False, landing: bool
             f"  getParentRoute: () => layoutRoute,\n"
             f"  path: '{route_path}',\n"
             f"  component: {pascal}Page,\n"
+            # KAN-279: the page opens for the roles the API lets read it (lib/permissions.ts, same role model)
+            f"  beforeLoad: () => {{ if (!can('read', '{table}')) throw redirect({{ to: '{'/dashboard' if landing else '/'}' }}) }},\n"
             f"}})"
         )
         entity_route_children.append(f"    {route_var},")
@@ -54,6 +56,7 @@ import {{ LoginPage }} from './pages/LoginPage'
 import {{ getToken }} from './lib/auth'
 import Dashboard from './pages/Dashboard'
 import NotFoundPage from './pages/NotFoundPage'{landing_import}
+import {{ can }} from './lib/permissions'
 {imports_str}
 
 const rootRoute = createRootRoute({{ component: () => <Outlet /> }})
@@ -123,6 +126,7 @@ def _generate_dual_app(entities: List[dict]) -> str:
             f"  getParentRoute: () => adminLayoutRoute,\n"
             f"  path: '/admin/{table.replace('_', '-')}',\n"
             f"  component: {pascal}Page,\n"
+            f"  beforeLoad: () => {{ if (!can('read', '{table}')) throw redirect({{ to: '/admin' }}) }},\n"
             f"}})"
         )
         admin_children.append(f"    {admin_route_var},")
@@ -155,14 +159,8 @@ import {{ getToken }} from './lib/auth'
 import CustomerHome from './pages/CustomerHome'
 import AdminDashboard from './pages/Dashboard'
 import NotFoundPage from './pages/NotFoundPage'
+import {{ can, canUseApp }} from './lib/permissions'
 {imports_str}
-function _getRole(): string | null {{
-  try {{
-    const t = getToken()
-    if (!t) return null
-    return JSON.parse(atob(t.split('.')[1]))?.role ?? 'user'
-  }} catch {{ return null }}
-}}
 
 const rootRoute = createRootRoute({{ component: () => <Outlet /> }})
 
@@ -191,9 +189,9 @@ const adminLayoutRoute = createRoute({{
   id: 'admin',
   component: AdminLayout,
   beforeLoad: () => {{
-    const role = _getRole()
-    if (!role) throw redirect({{ to: '/login' }})
-    if (role !== 'admin') throw redirect({{ to: '/' }})
+    // Any role of the app's model that can read something gets the app area (KAN-279: it was admin-only).
+    if (!getToken()) throw redirect({{ to: '/login' }})
+    if (!canUseApp()) throw redirect({{ to: '/' }})
   }},
 }})
 
@@ -239,7 +237,7 @@ def _generate_admin_layout(entities: List[dict], project_name: str) -> str:
         table = ent["table"]
         label = to_label(table)
         icon = entity_icon(table)
-        nav_items.append(f"  {{ to: '/admin/{table.replace('_', '-')}' as const, label: '{label}', icon: '{icon}' }},")
+        nav_items.append(f"  {{ to: '/admin/{table.replace('_', '-')}' as const, label: '{label}', icon: '{icon}', table: '{table}' }},")
     nav_str = "\n".join(nav_items)
     icons_needed = sorted({"LayoutDashboard", "LogOut"} | {entity_icon(e["table"]) for e in entities})
     icons_import = ", ".join(icons_needed)
@@ -249,6 +247,7 @@ def _generate_admin_layout(entities: List[dict], project_name: str) -> str:
 import {{ Outlet, Link, useRouter }} from '@tanstack/react-router'
 import {{ {icons_import} }} from 'lucide-react'
 import {{ clearToken }} from '../lib/auth'
+import {{ can }} from '../lib/permissions'
 
 const _ICON_MAP: Record<string, React.FC<any>> = {{ {", ".join(f"'{i}': {i}" for i in icons_needed)} }}
 
@@ -267,7 +266,7 @@ export function AdminLayout() {{
           <span className="ml-2 text-xs bg-primary text-primary-foreground px-2 py-0.5 rounded-full font-semibold">Admin</span>
         </div>
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {{NAV.map(item => {{
+          {{NAV.filter(item => !item.table || can('read', item.table)).map(item => {{
             const Icon = _ICON_MAP[item.icon]
             return (
               <Link key={{item.to}} to={{item.to}}

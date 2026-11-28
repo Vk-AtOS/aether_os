@@ -148,3 +148,30 @@ def test_every_shape_type_checks_with_zero_errors(tmp_path, monkeypatch):
         if out.returncode != 0:
             failures[spec] = out.stdout.splitlines()[:12]
     assert failures == {}
+
+
+def test_non_admin_roles_get_the_pages_their_role_can_read(tmp_path, monkeypatch):
+    # KAN-279: the app area was `role !== 'admin' -> redirect('/')`, so a registered user saw nothing. The nav and the
+    # route guards now come from the same role model as the API guards (lib/permissions.ts).
+    import json as _json
+
+    from aether_os.core.codegen.permissions import role_model
+    shape, domain, ents = SPECS["tracker"]
+    pm = {"roles": ["Admin", "Staff", "ReadOnly"], "permissions": {
+        "Staff": {"Project": ["read"], "Task": ["read", "create"]}, "ReadOnly": {"Task": ["read"]}}}
+    ir = DomainIR(domain=domain, app_name="t", entities=list(ents), app_shape=shape)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ir.save(tmp_path / "ir.json")
+    root = build_frontend(tmp_path / "fe", domain, monkeypatch, project_name="Tracker", extra={
+        "domain_ir_path": str(tmp_path / "ir.json"), "app_shape": shape, "permission_model": pm})
+    perms = (root / "src" / "lib" / "permissions.ts").read_text()
+    grants = _json.loads(perms.split("Record<Action, string[]>> = ")[1].split("\n// Roles")[0])
+    model = role_model([], pm, ents)
+    assert grants["tasks"] == model["grants"]["Task"] and grants["projects"] == model["grants"]["Project"]
+    assert grants["users"]["read"] == ["admin"]
+    app = (root / "src" / "App.tsx").read_text()
+    assert "role !== 'admin'" not in app and "canUseApp()" in app
+    assert "if (!can('read', 'tasks')) throw redirect({ to: '/admin' })" in app
+    layout = (root / "src" / "components" / "AdminLayout.tsx").read_text()
+    assert "NAV.filter(item => !item.table || can('read', item.table))" in layout and "table: 'tasks'" in layout
+    assert "canUseApp() ? '/admin' : '/'" in (root / "src" / "pages" / "LoginPage.tsx").read_text()

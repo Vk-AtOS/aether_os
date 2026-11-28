@@ -13,11 +13,7 @@ import {{ useState }} from 'react'
 import {{ useNavigate }} from '@tanstack/react-router'
 import {{ authApi }} from '../lib/api'
 import {{ setToken }} from '../lib/auth'
-
-function _getRole(token: string): string {{
-  try {{ return JSON.parse(atob(token.split('.')[1]))?.role ?? 'user' }}
-  catch {{ return 'user' }}
-}}
+import {{ canUseApp }} from '../lib/permissions'
 
 export function LoginPage() {{
   const [email, setEmail] = useState('')
@@ -34,9 +30,8 @@ export function LoginPage() {{
       const {{ access_token }} = await authApi.login(email, password)
       setToken(access_token)
 
-      const role = _getRole(access_token)
-      // Route admins to the management portal, everyone else to the customer portal
-      navigate({{ to: role === 'admin' ? '/admin' : '/' }})
+      // Every role that can read something works in the app area (KAN-279); others see the customer portal
+      navigate({{ to: canUseApp() ? '/admin' : '/' }})
     }} catch {{
       setError('Invalid email or password')
     }} finally {{

@@ -246,7 +246,7 @@ def _generate_mobile_first_layout(entities: List[dict], project_name: str, home_
         label = to_label(table)
         icon = entity_icon(table)
         route_path = f"/{table.replace('_', '-')}"
-        nav_items.append(f"  {{ to: '{route_path}' as const, label: '{label}', icon: '{icon}' }},")
+        nav_items.append(f"  {{ to: '{route_path}' as const, label: '{label}', icon: '{icon}', table: '{table}' }},")
 
     all_nav_items: List[str] = [
         f"  {{ to: '{home_path}' as const, label: 'Dashboard', icon: 'LayoutDashboard' }},",
@@ -256,7 +256,7 @@ def _generate_mobile_first_layout(entities: List[dict], project_name: str, home_
         label = to_label(table)
         icon = entity_icon(table)
         route_path = f"/{table.replace('_', '-')}"
-        all_nav_items.append(f"  {{ to: '{route_path}' as const, label: '{label}', icon: '{icon}' }},")
+        all_nav_items.append(f"  {{ to: '{route_path}' as const, label: '{label}', icon: '{icon}', table: '{table}' }},")
 
     # An entity icon named like a local binding (lucide's "Layout" vs this file's Layout component) is aliased.
     _local = {"Layout", "Link", "Outlet", "Icon", "motion", "AnimatePresence"}
@@ -272,6 +272,13 @@ def _generate_mobile_first_layout(entities: List[dict], project_name: str, home_
 import {{ useState, useEffect }} from 'react'
 import {{ Link, useRouter, Outlet }} from '@tanstack/react-router'
 import {{ clearToken }} from '../lib/auth'
+import {{ can }} from '../lib/permissions'
+
+// KAN-279: a nav entry for an entity shows only to the roles the API lets read it (lib/permissions.ts).
+function _visible(item: {{ to: string }}): boolean {{
+  const table = (item as {{ table?: string }}).table
+  return !table || can('read', table)
+}}
 import {{ motion, AnimatePresence }} from 'framer-motion'
 import {{ {icons_str}, type LucideIcon }} from 'lucide-react'
 
@@ -330,7 +337,7 @@ export function Layout() {{
           </button>
         </div>
         <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
-          {{SIDEBAR_NAV.map(item => {{
+          {{SIDEBAR_NAV.filter(_visible).map(item => {{
             const Icon = _ICON_MAP[item.icon]
             return (
               <Link key={{item.to}} to={{item.to}}
@@ -369,7 +376,7 @@ export function Layout() {{
         <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-card border-t border-border shadow-[0_-4px_16px_rgba(0,0,0,0.06)]"
           aria-label="Bottom navigation">
           <div className="flex items-stretch h-16">
-            {{BOTTOM_NAV.map(item => {{
+            {{BOTTOM_NAV.filter(_visible).map(item => {{
               const Icon = _ICON_MAP[item.icon]
               return (
                 <Link key={{item.to}} to={{item.to}}
@@ -405,7 +412,7 @@ export function Layout() {{
                 </button>
               </div>
               <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
-                {{SIDEBAR_NAV.map(item => {{
+                {{SIDEBAR_NAV.filter(_visible).map(item => {{
                   const Icon = _ICON_MAP[item.icon]
                   return (
                     <Link key={{item.to}} to={{item.to}} onClick={{() => setSidebarOpen(false)}}
