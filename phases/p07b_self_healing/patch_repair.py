@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from aether_os.core.codegen.import_convention import APP_IMPORT_RULES, absolute_imports
 from aether_os.core.codegen.patching import (
     apply_verified, build_prompt, error_context, reject_rewrite, request_patches,
 )
@@ -20,16 +21,15 @@ logger = logging.getLogger(__name__)
 TAG = "[p07b_self_healing]"
 
 _RULES = (
-    "Rules: use flat absolute imports (`import models`, `from database import get_db`), never relative imports; "
-    "use `result.scalars().all()` for async SQLAlchemy lists; import every name you use. Never edit tests. "
+    APP_IMPORT_RULES + " Use `result.scalars().all()` for async SQLAlchemy lists; import every name you use. Never edit tests. "
     "If you touch routers/crud.py keep `all_routers = [...]` at the end of the file."
 )
 
 
 def flatten_imports(code: str) -> str:
-    """The generated app runs from src/, so sibling modules are importable directly: `from .foo` -> `from foo`."""
-    code = re.sub(r"from\s*\.+\s*(\w)", r"from \1", code)
-    return re.sub(r"import\s*\.+\s*(\w)", r"import \1", code)
+    """The generated app runs from src/, so sibling modules are importable directly: `from .foo` -> `from foo`,
+    `from .. import models` -> `import models` (the old regex made that `from import models`, a syntax error)."""
+    return absolute_imports(code)
 
 
 def ensure_all_routers(code: str, file: Path) -> str:

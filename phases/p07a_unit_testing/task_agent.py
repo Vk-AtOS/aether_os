@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from aether_os.core.codegen.entities import entity_from_label as _entity_from_label
 from aether_os.phases.base import TaskResult
 from aether_os.phases.p07a_unit_testing import pytest_report
-from aether_os.phases.p07a_unit_testing.crud_repair import repair_crud
+from aether_os.phases.p07a_unit_testing.crud_repair import normalise_tree, repair_crud, restore, snapshot
 from aether_os.core.run_app import safe_fs
 from aether_os.core.sandbox import phase_exec
 from aether_os.core.sandbox.runner import SandboxUnavailable
@@ -339,12 +339,24 @@ async def _exec_validate_startup(src_dir: Path, output_dir: Path) -> dict:
     # Attempt LLM-based repair of crud.py if the error is there (small verified patches, KAN-212)
     crud_path = src_dir / "routers" / "crud.py"
     if crud_path.exists() and ("crud" in err.lower() or "import" in err.lower()):
+        before = snapshot(src_dir)
         try:
-            if await repair_crud(src_dir, error_text) and await _import_ok(cmd, parent, env_patch):
-                logger.info("[p07a] exec validation: FIXED by LLM patches")
+            # Deterministic first: relative / `models.<sub>` imports made absolute (no model, nothing invented).
+            if normalise_tree(src_dir) and await _import_ok(cmd, parent, env_patch):
+                logger.info("[p07a] exec validation: FIXED by normalising the imports")
                 return {"passed": True, "error": None, "fixed": True}
+            if await repair_crud(src_dir, error_text):
+                if await _import_ok(cmd, parent, env_patch):
+                    logger.info("[p07a] exec validation: FIXED by LLM patches")
+                    return {"passed": True, "error": None, "fixed": True}
+                # A repair that does not make the app import is undone: run 0d635629 kept three rounds of such
+                # patches, each one breaking the app further (relative imports, a `src.` prefix).
+                undone = restore(before)
+                logger.warning("[p07a] crud repair did not make the app import: restored %s",
+                               [f.name for f in undone])
         except asyncio.TimeoutError:
-            logger.warning("[p07a] exec validation: re-validation after LLM fix timed out")
+            restore(before)
+            logger.warning("[p07a] exec validation: re-validation after LLM fix timed out (repair undone)")
             return {"passed": False, "error": "App startup timed out after LLM fix (20s)", "fixed": False}
         except SandboxUnavailable:
             raise
