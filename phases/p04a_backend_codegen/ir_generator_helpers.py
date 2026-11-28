@@ -10,7 +10,11 @@ Contains generators for:
 from __future__ import annotations
 
 from aether_os.core.codegen.stats_fields import DONE_STATUSES, overdue_fields, stage_slug
+from aether_os.core.codegen.app_shape import PUBLIC
 from aether_os.core.domain_ir import AetherType, DomainIR, IREntity
+from aether_os.phases.p04a_backend_codegen.public_access import (
+    entity_access, public_create_lines, public_read_lines, public_routes_lines,
+)
 from aether_os.phases.p04a_backend_codegen.ir_client_fields import client_fields, is_user_entity  # noqa: F401
 from aether_os.phases.p04a_backend_codegen.ir_seed_generator import (  # noqa: F401  (re-exported for callers)
     _seed_value,
@@ -107,7 +111,8 @@ def _workflow_guard_lines(entity_name: str, transitions: dict) -> list:
     return {"module": module_lines, "handler": handler_lines}
 
 
-def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict | None = None, multi_tenancy: bool = False) -> list:
+def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict | None = None, multi_tenancy: bool = False,
+                             access: dict | None = None) -> list:
     """Generate CRUD router function definitions for one entity, with optional role guards.
 
     When `transitions` is provided and the entity has a `status` field, the PATCH
@@ -125,10 +130,10 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
     _mt_list = f".where(models.{n}.org_id == current_user.get('org_id'))" if multi_tenancy else ""
     _mt_create = ", org_id=current_user.get('org_id')" if multi_tenancy else ""
 
-    read_guard   = _role_guard(role_map.get("read", []))
-    create_guard = _role_guard(role_map.get("create", []))
-    update_guard = _role_guard(role_map.get("update", []))
-    delete_guard = _role_guard(role_map.get("delete", []))
+    # access (KAN-263): action -> "public" | "authenticated" | [roles]; absent = the role model (login-gated).
+    access = access or {a: role_map.get(a, []) for a in _ACTIONS}
+    _guard = lambda a: _role_guard(access[a]) if isinstance(access.get(a), list) else []  # noqa: E731
+    read_guard, create_guard, update_guard, delete_guard = (_guard(a) for a in _ACTIONS)
 
     # Determine if this entity has a `status` field and if guards should be injected.
     has_status = any(f.name == "status" for f in entity.fields)
@@ -140,10 +145,12 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
         module_const_lines = wg["module"]
         guard_lines = wg["handler"]
 
-    lines = [
+    head = [
         *module_const_lines,
         f"{router_var} = APIRouter(prefix='/{t}', tags=['{n}'])",
         "",
+    ]
+    list_block = [
         f"@{router_var}.get('', response_model=schemas.PaginatedResponse)",
         f"async def list_{t}(",
         "    page: int = Query(1, ge=1),",
@@ -161,6 +168,8 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
         f"    items = [schemas.{n}Response.model_validate(o) for o in result.scalars().all()]",
         "    return {'items': items, 'total': total, 'page': page, 'page_size': size, 'limit': size}",
         "",
+    ]
+    create_block = [
         f"@{router_var}.post('', response_model=schemas.{n}Response, status_code=201)",
         f"async def create_{var}(",
         f"    data: schemas.{n}Create,",
@@ -175,6 +184,8 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
         "    await db.refresh(obj)",
         "    return obj",
         "",
+    ]
+    get_block = [
         f"@{router_var}.get('/{{item_id}}', response_model=schemas.{n}Response)",
         f"async def get_{var}(",
         "    item_id: int,",
@@ -188,6 +199,12 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
         f"        raise HTTPException(status_code=404, detail='{n} not found')",
         "    return obj",
         "",
+    ]
+    if access.get("read") == PUBLIC:
+        list_block, get_block = public_read_lines(entity, router_var), []
+    if access.get("create") == PUBLIC:
+        create_block = public_create_lines(entity, router_var)
+    lines = head + list_block + create_block + get_block + [
         f"@{router_var}.patch('/{{item_id}}', response_model=schemas.{n}Response)",
         f"async def update_{var}(",
         "    item_id: int,",
@@ -231,7 +248,8 @@ def _entity_router_with_rbac(entity: IREntity, role_map: dict, transitions: dict
     return lines
 
 
-def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, multi_tenancy: bool = False) -> str:
+def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, multi_tenancy: bool = False,
+                     access_policy: dict | None = None) -> str:
     """Generate complete routers/crud.py from DomainIR.
 
     Args:
@@ -241,7 +259,18 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
             that have a ``status`` field will validate the requested status change
             against the allowed transitions and raise HTTP 422 on invalid moves.
         multi_tenancy: When True, every query is scoped to current_user['org_id'].
+        access_policy: entity -> action -> "public" | "authenticated" | [roles] (KAN-263); defaults to ir.access_policy.
+            Public actions get handlers without an auth dependency (public_access.py) and are listed in PUBLIC_ROUTES.
     """
+    policy = ir.access_policy if access_policy is None else access_policy
+    domain_entities = [e for e in ir.entities if not is_user_entity(e)]
+    accesses = {e.name: entity_access(policy, e, _role_sets(ir, e.name)) for e in domain_entities}
+    public: list = []
+    for e in domain_entities:
+        if accesses[e.name]["read"] == PUBLIC:
+            public += [("GET", f"/api/{e.table}"), ("GET", f"/api/{e.table}/{{item_id}}")]
+        if accesses[e.name]["create"] == PUBLIC:
+            public.append(("POST", f"/api/{e.table}"))
     # Build schema imports list
     schema_imports = []
     for entity in (e for e in ir.entities if not is_user_entity(e)):
@@ -252,7 +281,7 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
     lines = [
         "from __future__ import annotations",
         "from typing import List, Optional",
-        "from fastapi import APIRouter, Depends, HTTPException, Query, status",
+        "from fastapi import APIRouter, Depends, HTTPException, Query, Request, status",
         "from sqlalchemy.ext.asyncio import AsyncSession",
         "from sqlalchemy import select, func",
         "from database import get_db",
@@ -260,6 +289,7 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
         "import models",
         "import schemas",
         schema_import_line,
+        *(["from public_access import limit_public_form, public_route, public_view"] if public else []),
         "try:",
         "    from services.audit_service import log_action as _log_action",
         "except ImportError:",
@@ -267,15 +297,17 @@ def generate_crud_py(ir: DomainIR, workflow_transitions: dict | None = None, mul
         "",
     ]
 
-    for entity in (e for e in ir.entities if not is_user_entity(e)):
+    for entity in domain_entities:
         role_map = _role_sets(ir, entity.name)
         entity_transitions = (workflow_transitions or {}).get(entity.name)
-        lines.extend(_entity_router_with_rbac(entity, role_map, transitions=entity_transitions, multi_tenancy=multi_tenancy))
+        lines.extend(_entity_router_with_rbac(entity, role_map, transitions=entity_transitions, multi_tenancy=multi_tenancy,
+                                              access=accesses[entity.name]))
 
     # all_routers list — every entity gets included
     router_vars = [f"{e.table}_router" for e in ir.entities if not is_user_entity(e)]
     lines.append(f"all_routers = [{', '.join(router_vars)}]")
     lines.append("")
+    lines.extend(public_routes_lines(public))
 
     return "\n".join(lines)
 
