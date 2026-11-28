@@ -165,3 +165,13 @@ def _ollama_probe_bypassed(request, monkeypatch):
     async def available(model):
         return ""
     monkeypatch.setattr(model_router, "ollama_model_unavailable", available)
+
+
+@pytest.fixture(autouse=True)
+def _learned_validators_isolated(tmp_path, monkeypatch):
+    """Repair learning records a learned validator whenever a repair helper runs (e.g. fix_crud_relative_imports).
+    Every test writes that record under its tmp dir: a test run left relative_import_*.py in the source tree (KAN-281)."""
+    from aether_os.core import repair_learning
+
+    monkeypatch.setattr(repair_learning, "_VALIDATOR_STORE", tmp_path / "_learned_validators.json")
+    monkeypatch.setattr(repair_learning, "_store_root", lambda: tmp_path)
