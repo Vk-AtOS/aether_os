@@ -28,6 +28,14 @@ async def run_post_build_hooks(
     others.  All exceptions are logged at debug/info level — these are
     best-effort background tasks, not business-critical paths.
     """
+    # A quality score and a learned "good pattern" are for builds that completed. The static score only reads the
+    # files, so run 0d635629, blocked at s06 with an app that did not even import, was saved with quality_score=100
+    # and recorded as a 100-point GlobalPattern for the domain.
+    status = await _final_status(run_id)
+    if status != "completed":
+        logger.info("[post-build] run %s ended %s: no quality score and no GlobalPattern recorded", run_id, status)
+        return await _learning_hook(run_id, user_id, org_id)
+
     # 1. Persist quality score to runs table
     try:
         from aether_os.core.quality.metrics import score_project
@@ -72,7 +80,24 @@ async def run_post_build_hooks(
     except Exception as _gpe:
         logger.debug("[post-build] GlobalPattern skipped: %s", _gpe)
 
-    # 3. Learning loop — extract patterns from completed run
+    await _learning_hook(run_id, user_id, org_id)
+
+
+async def _final_status(run_id: str) -> Optional[str]:
+    """The run's stored status (the pipeline wrote it before these hooks run); None when it cannot be read."""
+    try:
+        from aether_os.core.db import get_session_factory
+        from aether_os.core.models import Run
+        async with get_session_factory()() as session:
+            run = await session.get(Run, run_id)
+            return run.status if run else None
+    except Exception as exc:
+        logger.warning("[post-build] could not read the status of run %s: %s", run_id, exc)
+        return None
+
+
+async def _learning_hook(run_id: str, user_id: Optional[str], org_id: str) -> None:
+    # 3. Learning loop — extract patterns from the run
     if user_id and org_id:
         try:
             from aether_os.core.services import learning_service as _ls2
