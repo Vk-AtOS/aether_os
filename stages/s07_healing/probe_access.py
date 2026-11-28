@@ -243,6 +243,10 @@ async def probe_admin(base_url: str, send: Sender, admin: Optional[Dict[str, str
             out["failures"].append(f"GET {path} as the admin returned {status if status is not None else 'no answer'}")
     spec = await load_openapi(base_url, send)
     out["openapi"] = spec is not None
+    if spec:  # the requirement coverage matrix matches requirements against the routes the app really serves
+        out["openapi_paths"] = {p: sorted(m for m in (ops or {}) if m.upper() in ("GET", "POST", "PUT", "PATCH",
+                                                                                  "DELETE"))
+                                for p, ops in (spec.get("paths") or {}).items()}
     created: Dict[str, Any] = {}
     # Parents first: a row whose required foreign key points at an entity not created yet can only fail.
     pending = list(entities)

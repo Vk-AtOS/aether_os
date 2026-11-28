@@ -3,8 +3,8 @@
 The council used to see only {stage: status}. A stage that "completed" with failing tests, a failed s07 probe or
 an s05 blocker looked identical to a clean one, so the LLM could not tell a good delivery from a bad one. This
 builds a bounded, deterministic summary from the stage results (and optional run context): failed stages with
-the reason, test counts, the s07 probe verdict, the s05 static-invariant and security findings and any
-production-readiness findings, whatever is present.
+the reason, test counts, the s07 probe verdict, the requirement coverage (must-have gaps), the s05 static-invariant
+and security findings and any production-readiness findings, whatever is present.
 """
 from __future__ import annotations
 
@@ -63,6 +63,14 @@ def build_delivery_evidence(
             "status": s07.get("status") or (s07.get("self_healing_report") or {}).get("status"),
             "probe_passed": probe.get("passed", probe.get("all_passed")),
             "failed_layers": [_clip(x) for x in (probe.get("failed_layers") or probe.get("failures") or [])[:_MAX_ITEMS]],
+        }
+
+    # KAN-281: what the user asked for vs what was built and exercised (core/verify/requirement_coverage.py).
+    cov = s07.get("requirement_coverage") or ctx.get("requirement_coverage")
+    if isinstance(cov, dict):
+        ev["requirement_coverage"] = {
+            "covered": cov.get("covered"), "gaps": cov.get("gap"), "not_verifiable": cov.get("not_verifiable"),
+            "must_have_gaps": [_clip(g) for g in (cov.get("must_have_gaps") or [])[:_MAX_ITEMS]],
         }
 
     s05 = _meta(phases_results, "s05")

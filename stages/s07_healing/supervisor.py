@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from aether_os.core.run_app import safe_fs
+from aether_os.core.verify.requirement_coverage import coverage_for_run
 from aether_os.core.verify.run_spec import spec_entities
 from aether_os.phases.base import GateOutcome, PhaseBase, TaskResult
 from aether_os.stages.s07_healing.run_verdict import decide, httpx_sender, probe_endpoints
@@ -110,7 +111,7 @@ class HealingStageSupervisor(PhaseBase):
             if decide(probe_meta)["passed"]:
                 logger.info("[s07] static gate passed and the app started and answered: repair loop not needed")
                 return _finish(TaskResult(success=True, output_path=str(output_dir), metadata=probe_meta,
-                                          confidence=0.9), output_dir, str(phase_input.project_id))
+                                          confidence=0.9), output_dir, str(phase_input.project_id), _acc)
             logger.warning("[s07] static gate passed but the live check failed: running the repair loop")
 
         # ── Delegate to the pre-approved self-healing engine ──────────────────
@@ -123,7 +124,7 @@ class HealingStageSupervisor(PhaseBase):
         if result.metadata is None:
             result.metadata = {}
         _run_validators(result, phase_input)
-        return _finish(result, output_dir, str(getattr(phase_input, "project_id", "unknown")))
+        return _finish(result, output_dir, str(getattr(phase_input, "project_id", "unknown")), _acc)
 
     async def validate_gate(
         self, result: TaskResult, phase_input: Any
@@ -214,16 +215,21 @@ def _record_feedback(result: TaskResult, run_id: str) -> None:
         logger.warning("s07_healing: stage_feedback record failed (non-critical): %s", _fb_exc)
 
 
-def _finish(result: TaskResult, output_dir: Path, run_id: str) -> TaskResult:
+def _finish(result: TaskResult, output_dir: Path, run_id: str, ctx: Optional[Dict[str, Any]] = None) -> TaskResult:
     """Stage-level output keys from the healer's metadata, with healing_passed taken from the live verdict.
 
     The pipeline accumulates these keys into accumulated_context so Stage 8+ read healing_passed directly.
+    The requirement coverage matrix is written to the run folder; a must-have requirement nothing covers is listed
+    under not_verified, which keeps the run from "completed" (KAN-281).
     """
     _record_feedback(result, run_id)
     _meta = result.metadata
     verdict = decide(_meta)
     _qp = _meta.get("quality_probe") or {}
     hook = _qp.get("live_tests") if isinstance(_qp.get("live_tests"), dict) else {}
+    coverage = coverage_for_run(ctx or {}, hook.get("endpoints") if isinstance(hook.get("endpoints"), dict) else None,
+                                verdict["live_layers"]["e2e_testing"], output_dir.parent)
+    verdict["not_verified"] += [f"requirement gap: {g}" for g in coverage["must_have_gaps"]]
     _live = hook.get("tests")
     if _live is None:
         _why = (_qp.get("reason") or "app not healthy (L1 failed)") if not _qp.get("l1_passed") else "no live tests"
@@ -233,6 +239,7 @@ def _finish(result: TaskResult, output_dir: Path, run_id: str) -> TaskResult:
         "healing_passed": verdict["passed"],
         "app_verdict": verdict,
         "not_verified": verdict["not_verified"],
+        "requirement_coverage": coverage,
         "repairs_applied": _build_repairs_list(_meta),
         "error_patterns": _qp.get("fixes_applied", []),
         "auto_validators": _collect_validator_paths(output_dir),
