@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -94,6 +95,27 @@ async def install_frontend_deps(frontend_dir: Path, timeout: int = 300) -> str:
         return f"p05 error: npm install failed (exit {result.returncode}): {tail}".rstrip(": ")
     _stamp_node_modules(frontend_dir, h)
     return ""
+
+
+EARLY_INSTALL_TIMEOUT = 480
+
+
+def start_early_install(scaffold_dir: Path, frontend_dir: Path, timeout: int = EARLY_INSTALL_TIMEOUT) -> asyncio.Task:
+    """Start `npm install` for the shipped frontend as soon as package.json exists, while the pages are generated.
+
+    Run 0d635629 (s04 timed out at 1200s): pages took ~3.5 min, THEN the cold install ran into its 300s limit, and
+    the gate retry regenerated every page before installing again. The install now overlaps page generation (its
+    limit can be longer because it is off the critical path); the build step awaits it and only installs again
+    when package.json changed since (ensure_npm_deps adds what model pages import). The caller must await the task
+    before taking the npm semaphore itself (the task holds one slot while it runs).
+    """
+    frontend_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(scaffold_dir / "package.json", frontend_dir / "package.json")
+
+    async def _install() -> str:
+        async with _get_npm_semaphore():
+            return await install_frontend_deps(frontend_dir, timeout=timeout)
+    return asyncio.create_task(_install())
 
 
 async def run_npm_build(frontend_dir: Path) -> bool:

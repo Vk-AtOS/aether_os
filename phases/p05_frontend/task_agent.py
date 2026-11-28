@@ -40,6 +40,8 @@ from aether_os.phases.p05_frontend.scaffold import (
 from aether_os.phases.p05_frontend.npm_runner import (
     get_npm_semaphore,
     install_frontend_deps,
+    pkg_hash,
+    start_early_install,
     run_npm_build,
 )
 from aether_os.phases.p05_frontend.code_writer import (
@@ -461,6 +463,10 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         derive_admin_features_fn=_derive_admin_features,
     )
 
+    # npm install runs while the pages are generated (it was the largest serial cost of s04)
+    _early_install = (start_early_install(frontend_dir, output_dir.parent / "frontend")
+                      if os.environ.get("ENVIRONMENT") != "test" and (frontend_dir / "package.json").is_file() else None)
+
     # 4. Finalise project structure
     project_dir = output_dir.parent
     _write_with_guard(project_dir / "docker-compose.yml", generate_docker_compose(project_dir))
@@ -514,13 +520,17 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     install_error = ""    # why npm install failed: reported as the phase's issue
     tsc_errors: int = 0
     _loop_result: dict = {"success": True, "tsc_errors": 0}
+    early_error = await _early_install if _early_install else ""   # before the semaphore: the task holds a slot
     if os.environ.get("ENVIRONMENT") != "test":
         async with get_npm_semaphore():
             try:
                 # Model-written pages import UI primitives/modules the generator never wrote; create them before the build.
                 ensure_local_modules(frontend_dir_final)
+                _pkg_before = pkg_hash(frontend_dir_final)
                 ensure_npm_deps(frontend_dir_final)  # model pages import packages package.json lacks
-                install_error = await install_frontend_deps(frontend_dir_final)
+                # The same package.json already failed to install: do not spend another 300s on it.
+                install_error = (early_error if early_error and pkg_hash(frontend_dir_final) == _pkg_before
+                                 else await install_frontend_deps(frontend_dir_final))
             except SandboxUnavailable:
                 raise
             except Exception as exc:
