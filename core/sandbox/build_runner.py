@@ -56,7 +56,8 @@ def builder_args(*, name: str, run_dir: Path, context: Path, tar_path: Path, tag
         "--security-opt", "no-new-privileges",
         "--memory", f"{limits.memory_mb * 2}m", "--memory-swap", f"{limits.memory_mb * 2}m",
         "--cpus", str(limits.cpus * 2), "--pids-limit", str(limits.pids),
-        "--init",
+        # No --init here: Docker bind-mounts /sbin/docker-init into the container and kaniko, which unpacks the base
+        # image over its own root, then fails with "unlinkat //sbin/docker-init: device or resource busy" (KAN-280).
         "--network", EGRESS_NETWORK,
         "--mount", f"type=bind,src={run_dir},dst={run_dir}",
         img,
