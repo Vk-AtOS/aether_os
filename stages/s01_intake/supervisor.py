@@ -42,6 +42,7 @@ import importlib
 import logging
 from typing import Any, Dict, List
 
+from aether_os.core.codegen.app_shape import ZERO_ENTITY_SHAPES
 from aether_os.core.errors import PipelineBlockedError
 from aether_os.phases.base import GateOutcome, PhaseBase, TaskResult
 from aether_os.phases.failure_reason import exception_issue, failure_issues
@@ -222,6 +223,9 @@ class IntakeStageSupervisor(PhaseBase):
                 issues=result.issues or failure_issues("s01_intake", "requirements extraction", result),
             )
         required_keys = ["entities", "project_contract"]
+        # KAN-263: a marketing site or a chat agent is complete with no entity at all.
+        if phase_input.input_data.get("app_shape") in ZERO_ENTITY_SHAPES:
+            required_keys.remove("entities")
         missing = [
             k for k in required_keys if not phase_input.input_data.get(k)
         ]

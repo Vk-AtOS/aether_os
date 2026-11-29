@@ -14,12 +14,14 @@ from typing import Any, Dict, List, Optional
 from aether_os.phases.base import TaskResult
 from aether_os.core.llm.client import get_llm_client
 from aether_os.core.context_helpers import record_decision
+from aether_os.core.codegen.app_shape import MARKETING_SITE, classify_app_shape
 
 from .helpers import (
     ARCHITECTURE_SCHEMA,
     TECH_STACK_DEFAULTS,
     extract_resources,
     build_fallback_architecture,
+    build_static_site_architecture,
     fix_tech_stack,
 )
 from .prompts import build_arch_prompt, extract_spec_nouns
@@ -47,6 +49,9 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     requirements = data.get("requirements_doc",
                             data.get("structured_requirements", raw_input or str(data)))
     domain = data.get("domain", "general")
+    if not data.get("app_shape"):     # p01 did not run (resume, direct call): decide the shape here (KAN-263)
+        data["app_shape"], data["app_shape_reason"] = classify_app_shape(raw_input, None, data.get("entities") or [])
+    _shape = data["app_shape"]
 
     # Extract tech preferences from designer_spec and tech_preferences
     _tp = data.get("tech_preferences") or {}
@@ -185,7 +190,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             # missing ones from the must-have noun list rather than re-prompting.
             _db_tables = {t.get("table", "") for t in doc.get("database_schema", [])}
             _entity_count = len([t for t in _db_tables if t and t not in ("users", "user")])
-            if _entity_count < _min_entities:
+            # A marketing site has no entities to fill: the nouns of its copy (menu, hours) are page text.
+            if _entity_count < _min_entities and _shape != MARKETING_SITE:
                 logger.info(
                     "[p02] LLM produced %d entities (spec wants ~%d). Filling gap deterministically.",
                     _entity_count, _min_entities,
@@ -208,7 +214,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
 
     # ── Apply fallback if LLM produced nothing useful ────────────────────────
     if not doc or not doc.get("api_endpoints") or used_fallback:
-        fallback = build_fallback_architecture(raw_input or requirements, domain=domain)
+        fallback = (build_static_site_architecture(data.get("entities") or [], domain) if _shape == MARKETING_SITE
+                    else build_fallback_architecture(raw_input or requirements, domain=domain))
         # Merge: keep any valid LLM fields, fill gaps with fallback
         for key, val in fallback.items():
             if not doc.get(key):

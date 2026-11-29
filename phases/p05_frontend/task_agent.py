@@ -25,7 +25,7 @@ from aether_os.phases.p05_frontend.cloud_console_generator import (
 from aether_os.phases.p05_frontend.ir_generators import ir_to_p05_entities
 from aether_os.core.rulepacks.provenance import write_model_file
 from aether_os.phases.p05_frontend.theme_tokens import build_run_theme
-from aether_os.phases.p05_frontend.llm_page_writer import compute_template_debt
+from aether_os.phases.p05_frontend.llm_page_writer import compute_template_debt, get_design_tokens, write_portal_home_llm
 from aether_os.phases.utils import memory_hint
 from aether_os.phases.p05_frontend.safe_text import check_entity_names, safe_display_name
 from aether_os.phases.p05_frontend.scaffold import (
@@ -91,12 +91,13 @@ from aether_os.phases.p05_frontend.helpers import (
     _generate_domain_component,
     _derive_admin_features,
     _generate_customer_portal,
-    _generate_landing_page,
     _generate_sse_hook,
     write_ui_components,
 )
 from aether_os.orchestrator.autonomy import resolve_run_autonomy
 from aether_os.phases.p05_frontend.domain_pages import write_domain_pages
+from aether_os.phases.p05_frontend.portal_phase import write_portal_and_tests
+from aether_os.core.codegen.app_shape import LANDING_PAGE_KEY, ZERO_ENTITY_SHAPES, resolve_shape
 from aether_os.phases.p05_frontend.governor_integration import run_frontend_governor
 from aether_os.phases.p05_frontend.domain_assembler import (
     detect_layout_mode, assemble_domain_pages,
@@ -197,6 +198,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         if _ir_p.exists():
             try:
                 _domain_ir = DomainIR.load(_ir_p)
+                data["app_shape"], data["access_policy"] = resolve_shape(data, _domain_ir)   # KAN-263: the IR decides
                 if _domain_ir.entities:
                     entities = ir_to_p05_entities(_domain_ir)
                     logger.info(
@@ -209,7 +211,9 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
                 logger.warning("p05: domain_ir load failed (%s) — using arch fallback", _ir_exc)
                 _domain_ir = None
 
-    if _domain_ir is None:
+    if _domain_ir is None and _ir_path_str and data.get("app_shape") in ZERO_ENTITY_SHAPES:
+        entities = []      # a marketing site / agent app with no entity is complete: no generic 'items' fallback
+    elif _domain_ir is None:
         entities = normalise_entities(arch)
         # 2a. If we only got the generic 'items' fallback, try reading models.py directly.
         if len(entities) == 1 and entities[0]["table"] == "items":
@@ -283,7 +287,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     # ── Wire new accumulated_context fields ──────────────────────────────────
     user_personas: List[dict] = data.get("user_personas") or []
     has_customer_portal = data.get("has_customer_portal")
-    has_landing_page: bool = bool(data.get("has_landing_page", False))
+    has_landing_page: bool = bool(data.get(LANDING_PAGE_KEY, False))   # one key, written by p01 (KAN-265)
     app_brand: Dict[str, Any] = {k: safe_display_name(v, "", 200) if isinstance(v, str) else v
                                  for k, v in (data.get("app_brand") or {}).items()}
     app_tagline: str = safe_display_name(data.get("app_tagline", ""), "", 200)
@@ -301,6 +305,7 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         domain=domain,
         raw_input=data.get("raw_input", ""),
         has_customer_portal=has_customer_portal,
+        data=data,
     )
     logger.info("p05_frontend: layout_mode=%s (has_customer_portal=%s)", layout_mode, has_customer_portal)
 
@@ -348,7 +353,6 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         generate_login_page_fn=generate_login_page,
         generate_not_found_page_fn=generate_not_found_page,
         generate_customer_home_fn=generate_customer_home,
-        generate_landing_page_fn=_generate_landing_page,
         generate_sse_hook_fn=_generate_sse_hook,
         generate_use_websocket_hook_fn=generate_use_websocket_hook,
         generate_customer_layout_fn=generate_customer_layout,
@@ -406,45 +410,18 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         accumulated_context=data,
     )
 
-    # ── Phase 8: Customer Portal (Home, About) ──
-    if asyncio.get_event_loop().time() - _phase_start < _PHASE_TIMEOUT:
-        logger.info("p05: generating customer portal for %s", domain)
-        await _generate_customer_portal(
-            domain, design_brief, route_map, src_dir / "pages",
-            user_personas=user_personas,
-            project_name=project_name,
-            app_brand=app_brand,
-            app_tagline=app_tagline,
-        )
-        # LLM-first portal home: overwrite template Home.tsx if LLM succeeds
-        from aether_os.phases.p05_frontend.llm_page_writer import (
-            write_portal_home_llm,
-            get_design_tokens as _get_tokens,
-        )
-        _portal_home_llm = await write_portal_home_llm(
-            domain=domain,
-            project_name=project_name,
-            raw_input=data.get("raw_input", ""),
-            design_tokens=_get_tokens(domain),
-            fallbacks=_page_fallbacks,
-        )
-        if _portal_home_llm:
-            write_model_file(src_dir / "pages" / "customer" / "Home.tsx", _portal_home_llm, frontend_dir)
-            _llm_count += 1
-            logger.info("p05: LLM portal home written for %s", project_name)
-        else:
-            _template_surfaces.append("pages/customer/Home.tsx")     # the template stayed: it was counted as nothing
-        _template_surfaces.append("pages/customer/AboutPage.tsx")
-    else:
-        logger.warning("p05: phase watchdog — skipping customer portal generation")
-
-    # ── Phase 9: Tests ──
-    tests_dir = src_dir / "__tests__"
-    tests_dir.mkdir(parents=True, exist_ok=True)
-    _write_with_guard(tests_dir / "setup.ts", generate_test_setup())
-    _write_with_guard(tests_dir / "LoginPage.test.tsx", generate_login_test(project_name))
-    _write_with_guard(tests_dir / "Dashboard.test.tsx", generate_dashboard_test())
-    _write_with_guard(frontend_dir / "vitest.config.ts", generate_vitest_config())
+    # ── Phases 8-9: customer portal (dual layout only; KAN-265 routes the model-written home) + tests ──
+    _llm_count = await write_portal_and_tests(
+        src_dir=src_dir, frontend_dir=frontend_dir, data=data, entities=entities, layout_mode=layout_mode,
+        domain=domain, design_brief=design_brief, route_map=route_map, user_personas=user_personas,
+        project_name=project_name, app_brand=app_brand, app_tagline=app_tagline, phase_start=_phase_start,
+        phase_timeout=_PHASE_TIMEOUT, llm_count=_llm_count, template_surfaces=_template_surfaces,
+        page_fallbacks=_page_fallbacks, fns={
+            "generate_customer_portal": _generate_customer_portal, "write_portal_home_llm": write_portal_home_llm,
+            "get_design_tokens": get_design_tokens, "write_with_guard": _write_with_guard,
+            "generate_test_setup": generate_test_setup, "generate_login_test": generate_login_test,
+            "generate_dashboard_test": generate_dashboard_test, "generate_vitest_config": generate_vitest_config,
+            "write_model_file": write_model_file})
 
     # Obtain run_id once for both Gate 3 and Gate 2
     run_id: Optional[str] = None

@@ -66,6 +66,16 @@ class BackendStageSupervisor(PhaseBase):
                 merged_data["backend_output_path"] = p04_result.output_path
                 data["backend_output_path"] = p04_result.output_path
 
+        # KAN-263: a marketing site without forms gets a /health-only backend; business logic and integrations
+        # have nothing to attach to, and the stage reports why instead of failing on missing models/CRUD files.
+        _skipped = data.get("backend_skipped_reason") if data.get("backend_kind") == "health_only" else ""
+        if _skipped:
+            merged_data.update(backend_kind="health_only", backend_skipped_reason=_skipped)
+            logger.info("[s03_backend] %s", _skipped)
+            return TaskResult(output_path=merged_data.get("backend_output_path") or p04_result.output_path,
+                              confidence=0.95, metadata=merged_data, success=p04_result.success,
+                              issues=[_skipped], confidence_reason=_skipped)
+
         # ── Step 3: p04b_business_logic (sequential — needs backend_output_path) ─
         p04b_result = await self._run_p04b_business_logic(phase_input, memory_ctx, output_dir)
         if p04b_result.success and p04b_result.metadata:
@@ -210,6 +220,9 @@ class BackendStageSupervisor(PhaseBase):
                 issues=["backend_output_path is missing from Stage 3 output — "
                         "frontend generation cannot proceed without a backend path"],
             )
+
+        if (result.metadata or {}).get("backend_kind") == "health_only":
+            return GateOutcome(passed=True, confidence=0.95, issues=[result.metadata.get("backend_skipped_reason", "")])
 
         missing = validate_backend_output(backend_path)
         if len(missing) > 2:

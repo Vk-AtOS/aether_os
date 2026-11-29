@@ -25,7 +25,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from aether_os.core.codegen.app_shape import PUBLIC_SHAPES, needs_backend, resolve_shape
 from aether_os.core.codegen.entities import normalise_entities, templates_first_enabled
+from aether_os.core.codegen.permissions import UnusablePermissions, generated_roles_py, role_model
 from aether_os.core.sandbox.runner import SandboxUnavailable
 from aether_os.phases.base import TaskResult
 from aether_os.core.errors import PipelineBlockedError
@@ -71,6 +73,8 @@ from aether_os.phases.p04a_backend_codegen.pattern_injector import (
     mount_agent_router,
 )
 from aether_os.phases.patterns.agentic_ai import AGENTIC_AI_ENV_EXAMPLE
+from aether_os.phases.p04a_backend_codegen.health_only import REASON as _NO_BACKEND, write_health_only_backend
+from aether_os.phases.p04a_backend_codegen.public_access import PUBLIC_ACCESS_PY, read_public_routes
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +133,23 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     if templates_first_enabled():
         entities = normalise_entities(entities, drop_auth_user=True)
 
+    # ── KAN-263: the app shape decides what the backend is and which routes are public ──
+    _ir_file = data.get("domain_ir_path", "")
+    _shape_ir = json.loads(Path(_ir_file).read_text()) if _ir_file and Path(_ir_file).is_file() else {}
+    app_shape, access_policy = resolve_shape(data, _shape_ir)
+    if not needs_backend(app_shape, len(_shape_ir.get("entities") or []) if _shape_ir else len(entities)):
+        logger.info("[p04a] %s: marketing site without forms -> /health-only backend", _NO_BACKEND)
+        _meta = write_health_only_backend(output_dir, project_name)
+        data.update({k: _meta[k] for k in ("backend_kind", "backend_skipped_reason", "public_routes")})
+        return TaskResult(output_path=str(output_dir), confidence=0.95, confidence_reason=_NO_BACKEND,
+                          metadata=_meta, success=True)
+    if app_shape in PUBLIC_SHAPES and multi_tenancy and access_policy:
+        # p01 turns tenancy off for a public site it may serve anonymously; still on here means a conflict, and the
+        # stricter reading wins: tenant scoping stays, no route is opened to anonymous visitors.
+        logger.warning("[p04a] app_shape=%s with multi_tenancy: public routes refused, every route needs a login",
+                       app_shape)
+        access_policy = {}
+
     # ── Pre-generation architecture checks (before ANY file is written) ────────
     # Catches circular FK refs, implicit unique fields, and reserved names early
     # so we fail fast before spending time on file writes or LLM calls.
@@ -156,6 +177,16 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     except Exception as _pgv_exc:
         logger.warning("[p04a] pre-gen validator import/run failed (non-fatal): %s", _pgv_exc)
 
+    # KAN-279 (after the pre-gen checks): one role model for both CRUD generators, roles.py and the frontend.
+    try:
+        roles_model = role_model(_shape_ir.get("permissions") or [], data.get("permission_model"),
+                                 _shape_ir.get("entities") or entities)
+    except UnusablePermissions as e:      # never guess access: the stage retry re-asks the model
+        raise PipelineBlockedError(f"P04a: {e}. Fix the spec's permissions (role, entity, actions) and retry.") from e
+    data["role_model"] = roles_model
+    logger.info("[p04a] role model from %s: roles=%s sign-up role=%s", roles_model["source"], roles_model["roles"],
+                roles_model["default_role"])
+
     # ── Step 1: Write fixed template files ────────────────────────────────────
     (src_dir / "__init__.py").write_text("")
     (src_dir / "database.py").write_text(_DATABASE_PY)
@@ -164,7 +195,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     (src_dir / "rate_limiter.py").write_text(_RATE_LIMITER_PY)
     (routers_dir / "__init__.py").write_text(_ROUTERS_INIT_PY)
     (routers_dir / "auth.py").write_text(_AUTH_ROUTER_PY)
-    (routers_dir / "users.py").write_text(_USERS_ROUTER_PY)   # KAN-224: admin users API the generated UI calls
+    (routers_dir / "users.py").write_text(_USERS_ROUTER_PY)
+    (src_dir / "roles.py").write_text(generated_roles_py(roles_model))   # assignable roles + the sign-up role   # KAN-224: admin users API the generated UI calls
 
     generated_via = "deterministic"
     models_code = ""
@@ -188,6 +220,8 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             project_name=project_name,
             multi_tenancy=multi_tenancy,
             entities=entities,
+            access_policy=access_policy,
+            roles_model=roles_model,
         )
 
     # ── Step 2: Deterministic generation (zero LLM calls in p04a) ────────────
@@ -251,15 +285,18 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             len(_permission_model.get("roles", [])),
         )
     if not crud_code:
+        if access_policy:   # the fallback generator has no access policy: every route stays login-gated
+            logger.warning("[p04a] no domain IR: access policy for %s not applied, all routes need a login",
+                           sorted(access_policy))
         crud_code = _fallback_crud_routers(
-            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model
+            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model, roles_model=roles_model
         )
     try:
         compile(crud_code, "crud.py", "exec")
     except SyntaxError as _syn:
         logger.warning("[p04a] SyntaxError in crud.py: %s — using fallback", _syn)
         crud_code = _fallback_crud_routers(
-            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model
+            entities, multi_tenancy=multi_tenancy, permission_model=_permission_model, roles_model=roles_model
         )
     # Ensure all_routers is always present — may be missing from IR-generated code
     if "all_routers" not in crud_code:
@@ -271,6 +308,12 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
     # never produce them, but IR generators or other code paths might)
     crud_code = fix_relative_imports(crud_code)
     (routers_dir / "crud.py").write_text(crud_code)
+    public_routes = read_public_routes(crud_code)
+    if "public_access" in crud_code:
+        (src_dir / "public_access.py").write_text(PUBLIC_ACCESS_PY)
+    data["public_routes"] = public_routes    # one allowlist for the invariant checker and the security scanner
+    if public_routes:
+        logger.info("[p04a] %d public route(s) by access policy: %s", len(public_routes), public_routes)
     logger.info("[p04a] routers/crud.py %d chars", len(crud_code))
 
     # ── Steps 3a–4c: SSE router, pipeline generators, seed, patterns, infra ──────
@@ -341,21 +384,25 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         "# Demo rows are written only when this is true (needs the admin above)\n"
         "SEED_DEMO_DATA=false\n"
         "# REDIS_URL=redis://localhost:6379  # Uncomment to enable response caching\n"
-        "# ALLOW_SIGNUP=true                 # false = invite-only\n"
+        "{signup}"
         "# ENABLE_DOCS=false                 # true keeps /docs and /openapi.json when ENVIRONMENT=production\n"
         "# JWT signing key: with several replicas every one must share it (same volume file, or PEM text in RSA_PRIVATE_KEY)\n"
         "# RSA_PRIVATE_KEY_PATH=/keys/private_key.pem\n"
         "# CACHE_TTL=30                      # Cache time-to-live in seconds\n"
     )
     # .env holds this app's own random secrets; .env.example is the committed copy and holds placeholders only.
+    # A public site has one owner and anonymous visitors: no self sign-up by default (KAN-263).
+    _signup = ("ALLOW_SIGNUP=false                   # public site: only the seeded admin signs in\n"
+               "# PUBLIC_FORM_RATE_LIMIT=5/minute    # per-IP limit on the public form endpoints\n"
+               if app_shape in PUBLIC_SHAPES else "# ALLOW_SIGNUP=true                 # false = invite-only\n")
     # .env is this machine's local development setup (SQLite, random admin password); .env.example is what a
     # deployment copies: a PostgreSQL URL placeholder (never a built-in SQLite default) and placeholder secrets.
     (output_dir / ".env").write_text(_env_lines.format(
         database_url="DATABASE_URL=sqlite+aiosqlite:///./app.db", secret=_secret, admin=_admin_pw,
-        admin_email="admin@example.com"))
+        admin_email="admin@example.com", signup=_signup))
     _example = _env_lines.format(
         database_url="DATABASE_URL=postgresql+asyncpg://app:change-me@localhost:5432/app",
-        secret="change-me", admin="change-me", admin_email="admin@example.com")
+        secret="change-me", admin="change-me", admin_email="admin@example.com", signup=_signup)
     if "agentic_ai" in _step_results["_active_patterns"]:
         _example += "\n" + AGENTIC_AI_ENV_EXAMPLE
     (output_dir / ".env.example").write_text(_example)
@@ -427,6 +474,10 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
             "pipeline_files": _pipeline_files_written,
             "smoke_test": smoke,
             "project_name": project_name,
+            "app_shape": app_shape,
+            "role_model": roles_model,
+            "public_routes": public_routes,
+            "backend_kind": "full",
             "multi_tenancy": multi_tenancy,
             "realtime_features": realtime_features,
             "realtime_router_py": str(routers_dir / "realtime_router.py") if _inject_realtime_router else None,

@@ -31,14 +31,14 @@ async def go():
             u = {"Authorization": "Bearer " + r.json()["access_token"]}
             r = await c.get("/api/users?page=1&page_size=1", headers=a)
             out["list"] = [r.status_code, sorted(r.json()), r.json()["page_size"], len(r.json()["items"]), r.json()["total"], "password_hash" in r.text]
-            r = await c.post("/api/users", headers=a, json={"email": "New@X.io", "password": "Passw0rd!xyz", "role": "user", "full_name": "New One"})
+            r = await c.post("/api/users", headers=a, json={"email": "New@X.io", "password": "Passw0rd!xyz", "full_name": "New One"})
             out["create"] = [r.status_code, r.json().get("email"), r.json().get("full_name"), "password_hash" in r.text, "password" in r.json()]
             uid = r.json()["id"]
             out["dup"] = (await c.post("/api/users", headers=a, json={"email": "new@x.io", "password": "Passw0rd!xyz"})).status_code
             out["weak"] = (await c.post("/api/users", headers=a, json={"email": "w@x.io", "password": "x"})).status_code
             out["login_new"] = (await c.post("/api/auth/login", json={"email": "new@x.io", "password": "Passw0rd!xyz"})).status_code
             out["get"] = (await c.get(f"/api/users/{uid}", headers=a)).json()["email"]
-            r = await c.patch(f"/api/users/{uid}", headers=a, json={"role": "manager", "full_name": "Renamed", "password": "An0ther-Pass!word"})
+            r = await c.patch(f"/api/users/{uid}", headers=a, json={"role": "ADMIN", "full_name": "Renamed", "password": "An0ther-Pass!word"})
             out["patch"] = [r.status_code, r.json()["role"], r.json()["full_name"], "password_hash" in r.text]
             out["login_old_pw"] = (await c.post("/api/auth/login", json={"email": "new@x.io", "password": "Passw0rd!xyz"})).status_code
             out["login_new_pw"] = (await c.post("/api/auth/login", json={"email": "new@x.io", "password": "An0ther-Pass!word"})).status_code
@@ -83,7 +83,7 @@ def test_users_admin_api(run):
     assert r["dup"] == 409 and r["weak"] == 422
     assert r["login_new"] == 200                      # stored hash verifies with the app's own hasher
     assert r["get"] == "new@x.io"
-    assert r["patch"] == [200, "manager", "Renamed", False]
+    assert r["patch"] == [200, "admin", "Renamed", False]     # a role of the app's model, stored lower case
     assert r["login_old_pw"] == 401 and r["login_new_pw"] == 200
     assert r["delete"] == [200, False] and r["login_deactivated"] == 401
     assert r["get_after"] == 200 and r["missing"] == 404

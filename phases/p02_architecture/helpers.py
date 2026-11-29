@@ -424,6 +424,30 @@ def build_fallback_architecture(raw_input: str, domain: str = "general") -> dict
     }
 
 
+def build_static_site_architecture(entities: List, domain: str = "general") -> dict:
+    """Architecture of a marketing site (KAN-263): its pages are static, the only API is /health plus one public
+    create endpoint per form the spec has (contact, booking). The CRUD fallback used to invent "items" resources
+    behind a login for a site that has nothing to manage."""
+    schema, endpoints = [], [{"method": "GET", "path": "/health", "description": "Health check", "auth": False}]
+    for ent in entities or []:
+        table = (ent.get("table") if isinstance(ent, dict) else "") or ""
+        if not table:
+            continue
+        cols = [c if isinstance(c, str) else c.get("name", "") for c in (ent.get("fields") or ent.get("columns") or [])]
+        schema.append({"table": table, "columns": [c for c in cols if c] or ["id", "name", "created_at"]})
+        endpoints.append({"method": "POST", "path": f"/{table}", "description": f"Submit {table}", "auth": False})
+    return {
+        "tech_stack": dict(TECH_STACK_DEFAULTS),
+        "component_diagram": "graph TD\n  Visitor --> Site[Static pages]" + ("\n  Site --> API[FastAPI forms]" if schema else ""),
+        "database_schema": schema,
+        "api_endpoints": endpoints,
+        "security_considerations": ["Public form endpoints are rate limited", "Input validation"],
+        "scalability_notes": "Static files behind a CDN or nginx",
+        "_fallback": True,
+        "domain": domain,
+    }
+
+
 def fix_tech_stack(result: dict) -> dict:
     """Ensure all required tech stack keys are present, filling defaults if missing."""
     ts = result.get("tech_stack", {})

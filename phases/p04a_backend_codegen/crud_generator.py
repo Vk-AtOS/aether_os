@@ -169,7 +169,7 @@ def _entity_serialize_dict(name: str, fields: list, obj_var: str = "obj") -> str
     return "{" + pairs + "}"
 
 
-def _get_roles_for_action(entity_name: str, action: str, perm_model: dict | None) -> list | None:
+def _get_roles_for_action(entity_name: str, action: str, perm_model: dict | None, roles: dict | None = None) -> list | None:
     """Return list of allowed roles for the given entity + action, or None (any authenticated user).
 
     Reads the p02c permission_model structure:
@@ -178,6 +178,8 @@ def _get_roles_for_action(entity_name: str, action: str, perm_model: dict | None
     Returns a sorted, deduplicated list of role names that have the action permitted,
     or None when no permission model is present so callers fall back to get_current_user.
     """
+    if roles:      # KAN-279: the app's one role model (core/codegen/permissions.py) when p04a passes it
+        return list(roles["grants"].get(entity_name, {}).get(action) or ["admin"])
     permissions: dict = (perm_model or {}).get("permissions", {})
     if not permissions:
         return list(DEFAULT_ROLE_MODEL[action]) if action in DEFAULT_ROLE_MODEL else ["admin"]   # decision D1
@@ -219,6 +221,7 @@ def _fallback_crud_routers(
     entities: list,
     multi_tenancy: bool = False,
     permission_model: dict | None = None,
+    roles_model: dict | None = None,
 ) -> str:
     """Fallback CRUD using ORM (no raw SQL — no injection vectors).
 
@@ -313,7 +316,7 @@ def _fallback_crud_routers(
         # Falls back to bare get_current_user / require_admin when not available.
         def _dep(action: str, fallback: str = "get_current_user") -> str:
             """Return the Depends() string for the given CRUD action."""
-            roles = _get_roles_for_action(name, action, permission_model)
+            roles = _get_roles_for_action(name, action, permission_model, roles_model)
             if roles:
                 # Emit require_role("Role1", "Role2", ...) — quoted role names
                 quoted = ", ".join(repr(str(r)) for r in roles)

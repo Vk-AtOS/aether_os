@@ -18,6 +18,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from aether_os.core.codegen.permissions import normalise_permissions
 from aether_os.core.llm.json_enforcer import extract_first_json
 from aether_os.core.domain_ir import (
     DomainIR, IREntity, IRField, IRRelationship, IRBusinessRule,
@@ -327,12 +328,14 @@ def _build_ir_from_passes(
             error_message=r.get("error_message", ""),
         ))
 
-    for p in permissions_raw:
-        ir.permissions.append(IRPermission(
-            role=p.get("role", ""),
-            entity=p.get("entity", ""),
-            actions=p.get("actions", []),
-        ))
+    # KAN-279: models write role/roles/actor, entity/resource/table, actions/allowed/operations or a
+    # {role: {entity: [actions]}} dict; reading only "role"/"entity"/"actions" saved EMPTY rows, which made p04a
+    # deny every action to everyone but admin. Variants are normalised; unusable rows are dropped (and logged).
+    _perm_rows, _perm_dropped = normalise_permissions(permissions_raw, ir.entities)
+    for p in _perm_rows:
+        ir.permissions.append(IRPermission(role=p["role"], entity=p["entity"], actions=p["actions"]))
+    if _perm_dropped:
+        logger.warning("p02b: %d permission row(s) dropped: %s", len(_perm_dropped), _perm_dropped[:5])
 
     for w in workflows_raw:
         steps = [IRWorkflowStep(**s) for s in w.get("steps", []) if "name" in s and "actor" in s and "action" in s]

@@ -28,6 +28,9 @@ def test_policy_of_the_build_container(tmp_path):
     a = _args(tmp_path)
     s = " ".join(a)
     assert "/var/run/docker.sock" not in s and "--privileged" not in a and "--pid" not in a and "--net=host" not in a
+    # KAN-280: --init mounts /sbin/docker-init, which kaniko cannot replace while unpacking the base image; every
+    # prod image build failed with "unlinkat //sbin/docker-init: device or resource busy".
+    assert "--init" not in a
     assert a[a.index("--cap-drop") + 1] == "ALL" and "no-new-privileges" in s
     assert a[a.index("--network") + 1] == "aether-sbx-egress"          # the firewalled egress bridge, never host
     mounts = [x for x in a if x.startswith("type=bind")]
@@ -124,3 +127,19 @@ def test_live_build_of_a_tiny_dockerfile(tmp_path):
     assert done.returncode == 0, done.stderr
     assert br._docker("image", "inspect", "aether-build-live-test").returncode == 0
     br._docker("rmi", "-f", "aether-build-live-test")
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(not _live(), reason="Docker daemon, sandbox image or aether-builder image not available")
+def test_live_build_on_a_real_base_image(tmp_path):
+    """KAN-280: `FROM scratch` has no /sbin, so the test above passed while every real build failed. Generated
+    Dockerfiles start from a Debian-based python image, whose /sbin symlink kaniko must be able to write."""
+    run = tmp_path / "runs" / "r2"
+    app = run / "app"
+    app.mkdir(parents=True)
+    run.chmod(0o777)
+    (app / "Dockerfile").write_text("FROM python:3.11-slim\nRUN echo ok > /ok.txt\n")
+    done = br.build_image(app, "aether-build-live-test2", run_dir=run, timeout=600)
+    assert done.returncode == 0, done.stderr or done.stdout
+    assert br._docker("image", "inspect", "aether-build-live-test2").returncode == 0
+    br._docker("rmi", "-f", "aether-build-live-test2")

@@ -208,6 +208,11 @@ except Exception:
         return _d
 
 try:
+    from roles import DEFAULT_ROLE as _SIGNUP_ROLE      # KAN-279: a role the app's guards actually grant
+except ImportError:
+    _SIGNUP_ROLE = "user"
+
+try:
     from models import User
 except ImportError:
     User = None  # type: ignore[assignment,misc]
@@ -291,7 +296,7 @@ async def register(request: Request, response: Response, data: RegisterRequest, 
     user = User(
         email=email,
         password_hash=get_password_hash(data.password),
-        role="user",
+        role=_SIGNUP_ROLE,      # the model's lowest-privilege working role; RegisterRequest has no role field
         **({"name": data.name} if data.name and hasattr(User, "name") else {}),
         # multi-tenant apps: signing up creates the user's own tenant
         **({"org_id": str(uuid.uuid4())} if hasattr(User, "org_id") else {}),
