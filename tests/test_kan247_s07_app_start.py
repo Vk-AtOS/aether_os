@@ -53,17 +53,25 @@ def test_verdict_fails_when_healing_is_exhausted():
     assert not rv.decide(meta)["passed"]
 
 
-def test_live_layers_failed_or_not_run_are_not_verified_but_do_not_fail_the_verdict():
+def test_perf_and_a11y_failed_or_not_run_are_not_verified_but_do_not_fail_the_verdict():
     tests = {"phases": {"performance_testing": {"success": True, "issues": []},
-                        "accessibility_testing": {"success": False, "issues": ["3 violations"]}},
-             "skipped_phases": ["e2e_testing: playwright missing"],
-             "perf_results": {"skipped": True, "data": {"reason": "no backend_port"}}}
+                        "accessibility_testing": {"success": False, "issues": ["3 violations"]},
+                        "e2e_testing": {"success": True, "issues": []}},
+             "perf_results": {"skipped": True, "data": {"reason": "no backend_port"}},
+             "e2e_results": {"passed": 3, "failed": 0}}
     v = rv.decide(_heal_meta(tests=tests))
     assert v["passed"]
     assert v["live_layers"]["performance_testing"].startswith("not run: no backend_port")
     assert v["live_layers"]["accessibility_testing"].startswith("failed: 3 violations")
-    assert v["live_layers"]["e2e_testing"].startswith("not run: e2e_testing: playwright missing")
-    assert len(v["not_verified"]) == 3
+    assert len(v["not_verified"]) == 2
+
+
+def test_a_live_phase_that_raised_is_failed_and_an_e2e_crash_fails_the_verdict():
+    # KAN-281: an e2e phase that raised used to read "not run" and s07 passed (run a39aae26)
+    tests = {"phases": {k: {"success": True, "issues": []} for k in ("performance_testing", "accessibility_testing")},
+             "skipped_phases": ["e2e_testing: playwright missing"]}
+    v = rv.decide(_heal_meta(tests=tests))
+    assert not v["passed"] and v["live_layers"]["e2e_testing"] == "failed: e2e_testing: playwright missing"
 
 
 def test_e2e_with_failing_tests_is_failed():
@@ -80,7 +88,12 @@ def _sender(statuses, seen):
             return 200, {"access_token": "tok"}
         if url.endswith("/api/auth/register"):
             return 201, {}
-        status = statuses.get(url.split("http://app")[1])
+        path = url.split("http://app")[1]
+        if method == "POST":                       # the admin round trip (KAN-281): create, then read back
+            return 201, {"id": 7}
+        if path.endswith("/7"):
+            return 200, {"id": 7}
+        status = statuses.get(path)
         if status is None:
             raise ConnectionError("refused")
         return status, []
@@ -90,12 +103,12 @@ def _sender(statuses, seen):
 def _run_probe(statuses):
     seen = []
     out = asyncio.run(rv.probe_endpoints("http://app", ["Task", {"name": "Project", "table": "projects"}, "User"],
-                                         _sender(statuses, seen), "pw"))
+                                         _sender(statuses, seen), "pw", admin={"email": "a@x.io", "password": "p"}))
     return out, seen
 
 
 def test_probe_hits_health_and_every_spec_list_endpoint_with_a_token():
-    out, seen = _run_probe({"/health": 200, "/api/tasks": 200, "/api/projects": 401})
+    out, seen = _run_probe({"/health": 200, "/api/tasks": 200, "/api/projects": 200})
     assert out["passed"] and out["authenticated"] and out["spec_paths"] == ["/api/tasks", "/api/projects"]
     assert ("GET", "http://app/api/tasks", "Bearer tok") in seen      # the handler is reached, not only the guard
 

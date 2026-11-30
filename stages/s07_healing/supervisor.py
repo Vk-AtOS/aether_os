@@ -30,8 +30,9 @@ REPAIR ATTEMPTS: up to 5 inside p07b (LLM repair, deterministic fallback on the 
 GATE: blocks (ends the run) when the app did not start and answer /health, a spec'd list endpoint returned a 5xx
       or 404, or healing ended with the unit tests still failing (stages/s07_healing/run_verdict.py, KAN-247).
       A static quality score never skips the app start: it can only skip the repair loop when the app then
-      starts and answers. The perf / a11y / e2e tests deferred here from s06 run against the started app; any that
-      did not run or failed are listed in metadata["not_verified"], which keeps the run from "completed".
+      starts and answers. The perf / a11y / e2e tests deferred here from s06 run against the started app; e2e that
+      failed or raised blocks the gate (KAN-281); any other that did not run or failed is listed in
+      metadata["not_verified"], which keeps the run from "completed".
 """
 from __future__ import annotations
 
@@ -40,9 +41,13 @@ import json
 import logging
 import secrets
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from aether_os.core.run_app import safe_fs
+from aether_os.core.verify.requirement_coverage import coverage_for_run
+from aether_os.core.codegen.entities import normalise_entities
+from aether_os.core.verify.run_spec import load_domain_ir, spec_entities
+from aether_os.stages.s07_healing.expected_access import derive as derive_access
 from aether_os.phases.base import GateOutcome, PhaseBase, TaskResult
 from aether_os.stages.s07_healing.run_verdict import decide, httpx_sender, probe_endpoints
 
@@ -100,15 +105,15 @@ class HealingStageSupervisor(PhaseBase):
         # nobody had started (KAN-247). So: start + probe the app; only if that passes is healing skipped.
         _acc = phase_input.input_data if hasattr(phase_input, "input_data") and isinstance(phase_input.input_data, dict) else {}
 
-        async def _live_hook(port: int) -> Dict[str, Any]:
-            return await _live_checks(phase_input, memory_ctx, output_dir, port)
+        async def _live_hook(port: int, admin: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+            return await _live_checks(phase_input, memory_ctx, output_dir, port, admin)
 
         if _acc.get("s07_healing_done") and _unit_tests_green(_acc):
             probe_meta = await _probe_only(phase_input, output_dir, _live_hook)
             if decide(probe_meta)["passed"]:
                 logger.info("[s07] static gate passed and the app started and answered: repair loop not needed")
                 return _finish(TaskResult(success=True, output_path=str(output_dir), metadata=probe_meta,
-                                          confidence=0.9), output_dir, str(phase_input.project_id))
+                                          confidence=0.9), output_dir, str(phase_input.project_id), _acc)
             logger.warning("[s07] static gate passed but the live check failed: running the repair loop")
 
         # ── Delegate to the pre-approved self-healing engine ──────────────────
@@ -121,7 +126,7 @@ class HealingStageSupervisor(PhaseBase):
         if result.metadata is None:
             result.metadata = {}
         _run_validators(result, phase_input)
-        return _finish(result, output_dir, str(getattr(phase_input, "project_id", "unknown")))
+        return _finish(result, output_dir, str(getattr(phase_input, "project_id", "unknown")), _acc)
 
     async def validate_gate(
         self, result: TaskResult, phase_input: Any
@@ -162,13 +167,26 @@ async def _probe_only(phase_input: Any, output_dir: Path, live_hook) -> Dict[str
     return meta
 
 
-async def _live_checks(phase_input: Any, memory_ctx: List[Dict], output_dir: Path, port: int) -> Dict[str, Any]:
-    """Called by the probe while the app runs on `port`: spec'd endpoints first, then perf + a11y + e2e."""
+async def _live_checks(phase_input: Any, memory_ctx: List[Dict], output_dir: Path, port: int,
+                       admin: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Called by the probe while the app runs on `port`: spec'd endpoints first, then perf + a11y + e2e.
+
+    The access expectations come from the app's one permission source (stages/s07_healing/expected_access.py), an
+    optional expected_access override and p04a's public_routes.
+    """
     from aether_os.core.sandbox import phase_exec
 
-    endpoints = await probe_endpoints(phase_exec.app_url(port), (phase_input.input_data or {}).get("entities", []),
-                                      httpx_sender, secrets.token_urlsafe(16))
+    ctx = phase_input.input_data or {}
+    entities = spec_entities(ctx)
+    ents = [e for e in normalise_entities(entities, drop_auth_user=True) if e.get("table")]
+    expect = derive_access(ctx, load_domain_ir(ctx), ents, _dict_or_none(ctx.get("expected_access")))
+    endpoints = await probe_endpoints(phase_exec.app_url(port), entities, httpx_sender, secrets.token_urlsafe(16),
+                                      admin=admin, public_routes=ctx.get("public_routes"), expect=expect)
     return {"endpoints": endpoints, "tests": await _run_live_tests(phase_input, memory_ctx, output_dir, port)}
+
+
+def _dict_or_none(value: Any) -> Optional[Dict[str, Any]]:
+    return value if isinstance(value, dict) else None
 
 
 def _run_validators(result: TaskResult, phase_input: Any) -> None:
@@ -200,16 +218,21 @@ def _record_feedback(result: TaskResult, run_id: str) -> None:
         logger.warning("s07_healing: stage_feedback record failed (non-critical): %s", _fb_exc)
 
 
-def _finish(result: TaskResult, output_dir: Path, run_id: str) -> TaskResult:
+def _finish(result: TaskResult, output_dir: Path, run_id: str, ctx: Optional[Dict[str, Any]] = None) -> TaskResult:
     """Stage-level output keys from the healer's metadata, with healing_passed taken from the live verdict.
 
     The pipeline accumulates these keys into accumulated_context so Stage 8+ read healing_passed directly.
+    The requirement coverage matrix is written to the run folder; a must-have requirement nothing covers is listed
+    under not_verified, which keeps the run from "completed" (KAN-281).
     """
     _record_feedback(result, run_id)
     _meta = result.metadata
     verdict = decide(_meta)
     _qp = _meta.get("quality_probe") or {}
     hook = _qp.get("live_tests") if isinstance(_qp.get("live_tests"), dict) else {}
+    coverage = coverage_for_run(ctx or {}, hook.get("endpoints") if isinstance(hook.get("endpoints"), dict) else None,
+                                verdict["live_layers"]["e2e_testing"], output_dir.parent)
+    verdict["not_verified"] += [f"requirement gap: {g}" for g in coverage["must_have_gaps"]]
     _live = hook.get("tests")
     if _live is None:
         _why = (_qp.get("reason") or "app not healthy (L1 failed)") if not _qp.get("l1_passed") else "no live tests"
@@ -219,6 +242,7 @@ def _finish(result: TaskResult, output_dir: Path, run_id: str) -> TaskResult:
         "healing_passed": verdict["passed"],
         "app_verdict": verdict,
         "not_verified": verdict["not_verified"],
+        "requirement_coverage": coverage,
         "repairs_applied": _build_repairs_list(_meta),
         "error_patterns": _qp.get("fixes_applied", []),
         "auto_validators": _collect_validator_paths(output_dir),
@@ -265,8 +289,10 @@ async def _run_live_tests(phase_input: Any, memory_ctx: List[Dict], output_dir: 
             issues.append(f"{key}: {outcome}")
         else:
             results[key] = outcome
+    consolidated = _consolidate_results(results, issues)
+    consolidated["errored_phases"] = issues  # raised, so failed (run_verdict.live_layer_status), never "skipped"
     # json round-trip: the dict is dumped into self_healing.json by the healer
-    return json.loads(json.dumps(_consolidate_results(results, issues), default=str))
+    return json.loads(json.dumps(consolidated, default=str))
 
 
 def _build_repairs_list(meta: Dict[str, Any]) -> List[str]:
@@ -295,17 +321,8 @@ def _build_repairs_list(meta: Dict[str, Any]) -> List[str]:
 
 
 def _collect_validator_paths(output_dir: Path) -> List[str]:
-    """Return paths to any auto-generated validator files written during healing.
+    """The bug classes repair learning has learned (their validators run on later builds), so the pipeline can
+    track which patterns have been automated away. Data only: core/repair_learning.read_learned_store."""
+    from aether_os.core.repair_learning import read_learned_store
 
-    The repair_learning module may write .py validator files to
-    core/validators/auto_generated/.  We surface their paths here so the
-    pipeline can track which patterns have been automated away.
-    """
-    try:
-        # Auto-generated validators live in the package, not the output dir
-        from aether_os.core.validators.auto_generated import __file__ as _auto_init
-        auto_dir = Path(_auto_init).parent
-        return [str(p) for p in auto_dir.glob("*.py") if p.name != "__init__.py"]
-    except Exception as exc:
-        logger.debug("s07_healing: could not list auto-generated validators: %s", exc)
-        return []
+    return sorted({str(e["bug_class"]) for e in read_learned_store()})

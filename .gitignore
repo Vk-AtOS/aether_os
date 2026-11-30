@@ -155,3 +155,7 @@ plans2.md
 
 # Guardian build manifest: generated inside the image at build time (Dockerfile)
 .guardian_build_manifest.json
+
+# Learned validators are runtime data (AETHER_STATE_DIR), never source; the old in-package locations (KAN-281)
+core/validators/auto_generated/
+core/knowledge_graph/auto_validators.json

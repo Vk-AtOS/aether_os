@@ -99,10 +99,18 @@ class DecisionEngine:
     async def request_approval(self, decision: Decision) -> Decision:
         """Register a new pending decision in the DB and return it."""
         await self._db_save(decision)
-        logger.info(
-            "[decisions] Approval requested: %s '%s' (run=%s phase=%s)",
-            decision.decision_type, decision.title, decision.run_id, decision.phase,
-        )
+        # An autonomous gate saves its decision already approved (orchestrator/autonomy.record_autonomous_decision):
+        # nobody was asked, so the log must not say an approval was requested (KAN-281).
+        if decision.status == "approved":
+            logger.info(
+                "[decisions] Auto-approved (autonomous run, no human asked): %s '%s' (run=%s phase=%s by=%s)",
+                decision.decision_type, decision.title, decision.run_id, decision.phase, decision.human_choice,
+            )
+        else:
+            logger.info(
+                "[decisions] Approval requested: %s '%s' (run=%s phase=%s)",
+                decision.decision_type, decision.title, decision.run_id, decision.phase,
+            )
         return decision
 
     async def await_decision(self, decision_id: str, timeout: Optional[float] = None) -> Decision:

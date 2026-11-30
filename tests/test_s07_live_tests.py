@@ -43,16 +43,18 @@ def _probe(monkeypatch, tmp_path, up, hook):
 def test_probe_writes_l1_and_runs_live_hook(monkeypatch, tmp_path):
     seen = []
 
-    async def hook(port):
-        seen.append(port)
+    async def hook(port, admin):
+        seen.append((port, admin))
         return {"ok": True}
 
     out = _probe(monkeypatch, tmp_path, True, hook)
     assert out["l1_passed"] is True and out["live_tests"] == {"ok": True} and seen
+    # KAN-281: the hook gets the bootstrap admin the app was started with (set by the platform when .env has none)
+    assert seen[0][1]["email"] == "admin@example.com" and len(seen[0][1]["password"]) >= 12
 
 
 def test_probe_does_not_run_live_hook_when_app_down(monkeypatch, tmp_path):
-    async def hook(port):
+    async def hook(port, admin):
         raise AssertionError("must not run")
 
     out = _probe(monkeypatch, tmp_path, False, hook)

@@ -95,14 +95,14 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         results.update({k: axe_data[k] for k in ("violations", "passes", "incomplete", "items") if k in axe_data})
         results["ran_axe"] = True
         logger.info("[p07c] axe done: %d violations, %d passes", axe_data.get("violations", 0), axe_data.get("passes", 0))
+    # axe not running is a failure with its cause, never "skipped": skipped is only the declared no-build deferral
+    # above, and s07 read a scan that crashed as "not run" (KAN-281).
     except SandboxUnavailable as exc:
         logger.error("[p07c] axe not run, the browser sandbox is unavailable: %s", exc)
-        results["skipped"] = True
-        results["reason"] = f"browser sandbox unavailable: {exc}"
+        results["error"] = f"axe did not run: browser sandbox unavailable: {exc}"
     except Exception as exc:
-        logger.info("[p07c] axe skipped (%s) — using static checklist", exc)
-        results["skipped"] = True
-        results["reason"] = "axe did not run in the browser sandbox (see log)"
+        logger.warning("[p07c] axe did not run in the browser sandbox: %s", exc)
+        results["error"] = f"axe did not run in the browser sandbox: {exc}"
 
     # ── ARIA attribute audit on generated HTML ────────────────────────────────
     frontend_dir = Path(data.get("frontend_src_dir", "")) if data.get("frontend_src_dir") else None
@@ -125,6 +125,6 @@ async def run(phase_input: Any, memory_ctx: List[Dict], output_dir: Path) -> Tas
         output_path=str(output_dir / "a11y_results.json"),
         confidence=0.70,
         metadata=results,
-        success=True,
-        issues=aria_issues[:5],
+        success="error" not in results,
+        issues=([results["error"]] if "error" in results else []) + aria_issues[:5],
     )

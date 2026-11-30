@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The checkout is the `aether_os` package: its parent makes `aether_os.core.verify` (shared with s07) importable.
+sys.path.insert(1, str(Path(__file__).resolve().parents[2]))
 
 from acceptance import suite_checks as C  # noqa: E402
 from acceptance import suite_export as X  # noqa: E402

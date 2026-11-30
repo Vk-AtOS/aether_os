@@ -4,30 +4,31 @@ Repair → Auto-Validator learning loop.
 When p07b_self_healing fixes a bug, this module:
 1. Classifies the repair by bug class (RELATIVE_IMPORT, SEED_UNIQUE_VIOLATION, etc.)
 2. Generates a static validator function for that bug class
-3. Stores the validator in core/validators/auto_generated/ as a .py file
-4. Registers it in core/validators/registry.py so future runs check it pre-submission
-5. Persists a JSON summary of each generated validator to knowledge_graph/auto_validators.json
-   so load_validators() can reconstruct the catalogue on startup.
+3. Records {bug_class, domain, created_at} in <AETHER_STATE_DIR>/knowledge_graph/learned_validators.json (data only)
+4. core/validators/registry.py rebuilds one validator per learned bug class from its fixed template here, in-process;
+   no file from the (shared, writable) state dir is ever imported or executed.
 """
 from __future__ import annotations
 
 import ast
 import json
 import logging
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+from aether_os.core.run_app import safe_fs
+from aether_os.core.state_paths import learned_validators_store, state_dir
+
 logger = logging.getLogger(__name__)
 
-# Persistent store for validator metadata (not the source code — that's in auto_generated/)
-_VALIDATOR_STORE = Path(__file__).parent / "knowledge_graph" / "auto_validators.json"
-
-# Directory where auto-generated validators land, relative to this file's package root
-_VALIDATORS_DIR = Path(__file__).parent / "validators" / "auto_generated"
+# The learned catalogue is runtime DATA (core/state_paths): in the package it was lost on deploy (KAN-281).
+_VALIDATOR_STORE = learned_validators_store()
 
 _SAFE_TEXT = re.compile(r"[^A-Za-z0-9_ .-]")
 
@@ -425,164 +426,152 @@ def generate_validator(event: RepairEvent) -> str:
     return source
 
 
-def save_validator(event: RepairEvent, validator_src: str) -> str:
-    """Write validator source to core/validators/auto_generated/{bug_class}_{domain}_{ts}.py.
+# ---------------------------------------------------------------------------
+# Learned catalogue: DATA in the state dir, validators rebuilt in-process (KAN-281)
+# ---------------------------------------------------------------------------
+# The state dir is shared with run dirs and sandboxes, so nothing in it is ever imported or executed: it holds only
+# {bug_class, domain, created_at} records. A validator is rebuilt from the fixed template of its bug class with a
+# constant domain/entity, so no stored text ever reaches the compiled source.
 
-    Returns the absolute path of the written file.
-    """
-    _VALIDATORS_DIR.mkdir(parents=True, exist_ok=True)
+_MAX_STORE_BYTES = 256 * 1024
+_MAX_ENTRIES = 500
+_ENTRY_KEYS = frozenset({"bug_class", "domain", "created_at"})
+_BUILT: dict = {}
 
-    # Build a safe filename: strip non-alphanumeric chars from domain, truncate timestamp
-    safe_domain = "".join(c if c.isalnum() else "_" for c in event.domain.lower())[:40]
-    ts_tag = event.timestamp.replace(":", "").replace("-", "").replace("+", "").replace(".", "")[:15]
-    filename = f"{event.bug_class.value}_{safe_domain}_{ts_tag}.py"
-    file_path = _VALIDATORS_DIR / filename
 
+def _store_root() -> Path:
+    """The directory the store must resolve inside (the state dir; tests point it at their tmp dir)."""
+    return state_dir()
+
+
+def _store_parent_ok(store: Path) -> bool:
+    """The store's directory is a real directory (no symlink) inside the state dir."""
+    parent = store.parent
     try:
-        file_path.write_text(validator_src, encoding="utf-8")
-        logger.info(
-            "[repair_learning] saved validator %s for bug class %s / domain %s",
-            file_path.name, event.bug_class.value, event.domain,
-        )
+        if parent.is_symlink() or not parent.resolve().is_relative_to(_store_root().resolve()):
+            logger.warning("repair_learning: refusing validator store dir %s (a link, or outside %s)",
+                           parent, _store_root())
+            return False
+    except OSError as exc:
+        logger.warning("repair_learning: cannot resolve validator store dir %s: %s", parent, exc)
+        return False
+    return True
+
+
+def read_learned_store() -> list[dict]:
+    """The validated records of the learned catalogue; [] when absent, a link, too large or malformed.
+
+    Read with O_NOFOLLOW through core/run_app/safe_fs (no check-then-open): a planted link is never followed.
+    """
+    store = _VALIDATOR_STORE
+    if not store.parent.exists() or not _store_parent_ok(store):
+        return []
+    raw = safe_fs.read_bytes_or_none(store.parent, store.name, _MAX_STORE_BYTES)
+    if raw is None:
+        if store.is_symlink() or store.exists():
+            logger.warning("repair_learning: validator store %s is a link, not a file or over %d bytes: ignored",
+                           store, _MAX_STORE_BYTES)
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
     except Exception as exc:
-        logger.warning("[repair_learning] could not save validator %s: %s", file_path, exc)
+        logger.warning("repair_learning: could not parse validator store %s: %s", store, exc)
+        return []
+    if not isinstance(data, list):
+        logger.warning("repair_learning: validator store %s is not a list, ignored", store)
+        return []
+    return [e for e in data[:_MAX_ENTRIES] if isinstance(e, dict) and set(e) <= _ENTRY_KEYS
+            and isinstance(e.get("bug_class"), str) and all(isinstance(v, str) for v in e.values())]
 
-    return str(file_path)
 
+def _record_learned(event: RepairEvent) -> None:
+    """Add {bug_class, domain, created_at} to the store (one record per bug class and domain).
 
-def _save_validator_meta(event: RepairEvent, saved_path: str) -> None:
-    """Append new validator metadata to persistent JSON store.
-
-    Persists a compact record (no source code) so load_validators() can
-    reconstruct the catalogue on startup without scanning the filesystem.
+    Written to a fresh mkstemp file (O_EXCL, 0600) in the store's directory, then os.replace'd over the store: a
+    link planted at the store path is replaced, never written through, and no fixed temp name can be pre-planted.
     """
+    entries = read_learned_store()
+    domain = _SAFE_TEXT.sub("_", str(event.domain))[:80]
+    if any(e["bug_class"] == event.bug_class.value and e.get("domain") == domain for e in entries):
+        return
+    entries = (entries + [{"bug_class": event.bug_class.value, "domain": domain,
+                           "created_at": str(event.timestamp)[:40]}])[-_MAX_ENTRIES:]
+    store = _VALIDATOR_STORE
+    store.parent.mkdir(parents=True, exist_ok=True)
+    if not _store_parent_ok(store):
+        raise OSError(f"refusing to write the validator store in {store.parent}")
+    fd, tmp = tempfile.mkstemp(dir=store.parent, prefix=".learned_validators.", suffix=".tmp")
     try:
-        _VALIDATOR_STORE.parent.mkdir(parents=True, exist_ok=True)
-        existing: list = []
-        if _VALIDATOR_STORE.exists():
-            try:
-                existing = json.loads(_VALIDATOR_STORE.read_text())
-            except Exception as e:
-                logger.warning("repair_learning: corrupt auto_validators.json, resetting: %s", e)
-                existing = []
-        existing.append({
-            "bug_class": event.bug_class.value,
-            "domain": event.domain,
-            "entity": event.entity,
-            "file_path": event.file_path,
-            "fix_applied": event.fix_applied,
-            "validator_path": saved_path,
-            "timestamp": event.timestamp,
-        })
-        _VALIDATOR_STORE.write_text(json.dumps(existing, indent=2, default=str))
-    except Exception as e:
-        logger.warning("repair_learning: failed to persist validator metadata: %s", e)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(entries, indent=2))
+        os.replace(tmp, store)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def build_validator(bug_class: BugClass):
+    """The `validate(output_dir) -> list[str]` of a bug class, compiled from its fixed template (cached)."""
+    if bug_class not in _BUILT:
+        source = generate_validator(RepairEvent(bug_class, "learned", "learned", "", "", timestamp="learned"))
+        namespace: dict = {"__name__": f"aether_os.learned_validators.{bug_class.value}"}
+        exec(compile(source, f"<learned validator {bug_class.value}>", "exec"), namespace)  # nosec B102 - fixed template
+        _BUILT[bug_class] = namespace["validate"]
+    return _BUILT[bug_class]
+
+
+class _LearnedValidator:
+    """check(source) for pre-write source checks (the directory validators have none) and validate(output_dir)."""
+
+    def __init__(self, bug_class: BugClass):
+        self.bug_class = bug_class
+        self._validate = build_validator(bug_class)
+
+    def check(self, source: str) -> list:
+        return []
+
+    def validate(self, output_dir: str) -> list:
+        try:
+            return list(self._validate(output_dir))
+        except Exception as exc:
+            logger.warning("repair_learning: learned validator %s raised: %s", self.bug_class.value, exc)
+            return []
 
 
 def load_validators() -> list:
-    """Load auto-generated validator functions from disk.  Call on startup or before code gen.
-
-    Each validator .py file must export a ``check(source: str) -> list[str]`` function.
-    This function imports each file dynamically and returns a list of callable objects
-    (not metadata dicts) so callers can run them directly:
-
-        validators = load_validators()
-        for v in validators:
-            issues = v.check(source_code)
-            if issues:
-                logger.warning("Validator found issues: %s", issues)
-
-    Validators that cannot be imported are skipped with a warning so a single broken
-    validator never blocks code generation.
-    """
-    import importlib.util as _ilu
-
-    callables: list = []
-    try:
-        if not _VALIDATOR_STORE.exists():
-            return []
-        meta_list: list = json.loads(_VALIDATOR_STORE.read_text())
-    except Exception as exc:
-        logger.warning("repair_learning: failed to read validator store: %s", exc)
-        return []
-
-    for meta in meta_list:
-        validator_path = meta.get("validator_path", "")
-        if not validator_path:
-            continue
-        vp = Path(validator_path)
-        # Only import files inside the generated-validators dir; the metadata
-        # store is writable data and must not be able to point at arbitrary code.
+    """One validator per bug class the catalogue has learned; unknown bug classes are logged and ignored."""
+    out: list = []
+    seen: set = set()
+    for entry in read_learned_store():
         try:
-            inside = vp.resolve().is_relative_to(_VALIDATORS_DIR.resolve())
-        except OSError as exc:
-            logger.warning("repair_learning: cannot resolve %s: %s", vp, exc)
+            bc = BugClass(entry["bug_class"])
+        except ValueError:
+            logger.warning("repair_learning: unknown bug class %r in the validator store, ignored", entry["bug_class"])
             continue
-        if not inside or vp.suffix != ".py":
-            logger.warning("repair_learning: refusing validator outside %s: %s", _VALIDATORS_DIR, vp)
+        if bc in seen:
             continue
-        if not vp.exists():
-            logger.debug("repair_learning: validator file missing, skipping: %s", vp)
-            continue
+        seen.add(bc)
         try:
-            spec = _ilu.spec_from_file_location(f"_av_{vp.stem}", vp)
-            if spec is None or spec.loader is None:
-                logger.warning("repair_learning: cannot create spec for %s", vp)
-                continue
-            mod = _ilu.module_from_spec(spec)
-            spec.loader.exec_module(mod)  # type: ignore[attr-defined]
-            # Validators generated by AetherOS export `validate(output_dir)` not `check(src)`.
-            # Wrap whichever signature is present into a unified check(source) callable.
-            if hasattr(mod, "check"):
-                callables.append(mod)
-            elif hasattr(mod, "validate"):
-                # Wrap validate(output_dir) into a no-op check(source) so callers get
-                # a consistent interface.  The validate() form is used by the
-                # audit pipeline; check() is used for pre-write source validation.
-                class _Wrapper:
-                    def __init__(self, _mod):
-                        self._mod = _mod
-                    def check(self, source: str) -> list:  # noqa: D401
-                        # Source-level validators receive source text, not an output dir.
-                        # The validate() family needs a directory; skip it in check() context.
-                        return []
-                    def validate(self, output_dir: str) -> list:
-                        try:
-                            return self._mod.validate(output_dir)
-                        except Exception as ve:
-                            logger.warning("repair_learning: validator %s raised: %s", self._mod.__file__, ve)
-                            return []
-                callables.append(_Wrapper(mod))
-            else:
-                logger.warning("repair_learning: validator %s has neither check() nor validate()", vp)
+            out.append(_LearnedValidator(bc))
         except Exception as exc:
-            logger.warning("repair_learning: failed to import validator %s: %s", vp, exc)
-
-    logger.info("repair_learning: loaded %d callable validators from disk", len(callables))
-    return callables
+            logger.warning("repair_learning: could not build the %s validator: %s", bc.value, exc)
+    logger.info("repair_learning: %d learned validator(s) rebuilt from %s", len(out), _VALIDATOR_STORE)
+    return out
 
 
 def learn_from_repair(event: RepairEvent) -> Optional[str]:
-    """Generate and save a static validator from a repair event.
+    """Record a repair's bug class so its validator runs on future builds; the store path, or None on failure.
 
-    Called by quality_helpers after each successful repair so the same class of
-    bug is statically checked in future runs before code is submitted.
-
-    Returns the path of the saved validator, or None if generation/saving failed.
+    Called by quality_helpers (and s03/s05) after each successful repair.
     """
     try:
-        validator_src = generate_validator(event)
-        saved_path = save_validator(event, validator_src)
-        # Persist metadata to disk so startup can log/surface the learned catalogue
-        _save_validator_meta(event, saved_path)
-        logger.info(
-            "[repair_learning] learned from repair: bug_class=%s domain=%s entity=%s → validator at %s",
-            event.bug_class.value, event.domain, event.entity, saved_path,
-        )
-        return saved_path
+        if event.bug_class not in _GENERATOR_MAP:
+            raise ValueError(f"no validator template for {event.bug_class!r}")
+        _record_learned(event)
+        logger.info("[repair_learning] learned from repair: bug_class=%s domain=%s entity=%s",
+                    event.bug_class.value, event.domain, event.entity)
+        return str(_VALIDATOR_STORE)
     except Exception as exc:
-        logger.warning(
-            "[repair_learning] learn_from_repair failed (non-fatal): bug_class=%s error=%s",
-            event.bug_class.value, exc,
-        )
+        logger.warning("[repair_learning] learn_from_repair failed (non-fatal): bug_class=%s error=%s",
+                       event.bug_class.value, exc)
         return None
