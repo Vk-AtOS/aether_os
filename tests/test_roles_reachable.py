@@ -13,7 +13,7 @@ import pytest
 
 from aether_os.core.codegen.permissions import UnusablePermissions, normalise_permissions, role_model
 from aether_os.core.errors import PipelineBlockedError
-from tests.test_p04a_agent_and_enum_backends import build, run_in_app
+from aether_os.tests.test_p04a_agent_and_enum_backends import build, run_in_app
 
 ENTITIES = [
     {"name": "Project", "table": "projects", "fields": [{"name": "name", "type": "string", "nullable": False}]},

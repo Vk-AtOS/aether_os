@@ -94,7 +94,7 @@ def test_llm_error_and_dashboard_reasons_are_recorded(monkeypatch):
 
 def test_frontend_meta_records_page_fallbacks(tmp_path, monkeypatch):
     import aether_os.phases.p05_frontend.domain_assembler as da
-    from tests.test_p05_generated_frontend import build_frontend
+    from aether_os.tests.test_p05_generated_frontend import build_frontend
 
     async def refuse(**kw):
         kw["fallbacks"][f"pages/{kw['entity']['table']}"] = "timeout_120s" if "entity" in kw else "x"

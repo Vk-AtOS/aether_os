@@ -266,7 +266,7 @@ async def test_path_parameters_are_validated_and_emoji_works(http, velaris):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ctype", ["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml; charset=utf-8", "text/plain"])
 async def test_downloads_are_forced_to_a_safe_download_whatever_velaris_says(ctype):
-    from gateway.velaris_proxy import _safe_download_headers
+    from aether_os.gateway.velaris_proxy import _safe_download_headers
     h = _safe_download_headers({"content-type": ctype, "content-disposition": "inline",
                                 "x-content-type-options": "", "content-security-policy": "default-src *"})
     assert h["content-type"] == "application/octet-stream"

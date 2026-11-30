@@ -17,7 +17,7 @@ import uuid
 import pytest
 
 from aether_os.phases.p04a_backend_codegen.templates_alembic import generate_initial_migration
-from tests.test_p04a_generated_backend import generate
+from aether_os.tests.test_p04a_generated_backend import generate
 
 for _mod in ("slowapi", "aiosqlite", "jwt", "bcrypt", "email_validator", "httpx", "alembic", "asyncpg"):
     pytest.importorskip(_mod)
