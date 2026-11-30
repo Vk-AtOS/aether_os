@@ -37,9 +37,9 @@ OPENAPI = {"paths": {
 class FakeApp:
     """user_list: status a signed-up user gets on a list; public: path -> status without a token."""
 
-    def __init__(self, user_list=200, admin_ok=True, openapi=True, public=None, anon_list=401):
+    def __init__(self, user_list=200, admin_ok=True, openapi=True, public=None, anon_list=401, user_write=403):
         self.user_list, self.admin_ok, self.openapi, self.public = user_list, admin_ok, openapi, public or {}
-        self.anon_list = anon_list
+        self.anon_list, self.user_write = anon_list, user_write
         self.rows = {"teams": {}, "tasks": {}}
         self.calls = []
 
@@ -65,7 +65,7 @@ class FakeApp:
         if not auth:
             return self.anon_list, {}
         if auth == "Bearer user-tok":
-            return self.user_list, []
+            return (self.user_list, []) if method == "GET" else (self.user_write, {})
         store = self.rows[table]
         if method == "POST":
             if table == "tasks" and body.get("team_id") not in self.rows["teams"]:
@@ -99,10 +99,16 @@ def test_a_working_app_passes_and_the_admin_round_trips_parents_first():
         ("POST", "/api/teams", "Bearer admin-tok"), ("POST", "/api/tasks", "Bearer admin-tok")]
 
 
-def test_403_on_every_list_for_a_signed_up_user_fails_run_a39aae26():
-    out = _probe(FakeApp(user_list=403))
+def _expect(read="allowed", create="denied", update="denied", delete="denied", **extra):
+    acc = {"read": read, "create": create, "update": update, "delete": delete}
+    return {"signup_role": "reader", "signup_open": True, "source": "test",
+            "entities": {"Task": dict(acc), "Team": dict(acc)}, **extra}
+
+
+def test_403_on_every_list_for_a_role_the_model_lets_read_fails_run_a39aae26():
+    out = _probe(FakeApp(user_list=403), expect=_expect())
     assert not out["passed"] and out["authenticated"]
-    assert sum("403 for a signed-up user" in f for f in out["failures"]) == 2
+    assert sum("returned 403 to reader; the permission model says it may read" in f for f in out["failures"]) == 2
 
 
 def test_401_with_a_fresh_token_fails():
@@ -110,13 +116,33 @@ def test_401_with_a_fresh_token_fails():
     assert not out["passed"] and "does not accept its own token" in out["failures"][0]
 
 
-def test_403_is_accepted_where_the_spec_says_that_user_may_not_read():
-    assert _probe(FakeApp(user_list=403), expected_access={"Task": False, "teams": {"read": False}})["passed"]
-    model = {"permissions": {"user": {"Task": ["create"], "Team": []}, "Admin": {"*": ["*"]}}}
-    assert _probe(FakeApp(user_list=403), permission_model=model)["passed"]
-    # a model whose roles do not include the self-registered role says nothing about it: default "may read"
-    model = {"permissions": {"Admin": {"Task": ["read"]}, "ReadOnly": {"Task": ["read"]}}}
-    assert not _probe(FakeApp(user_list=403), permission_model=model)["passed"]
+def test_a_read_only_sign_up_role_reads_2xx_and_its_writes_answer_403():
+    out = _probe(FakeApp(), expect=_expect())
+    assert out["passed"], out["failures"]
+    writes = {(w["method"], w["path"].split("/")[2]): w["status"] for w in out["admin"]["user_writes"]}
+    assert writes[("POST", "tasks")] == writes[("PATCH", "tasks")] == writes[("DELETE", "tasks")] == 403
+    # a write the model forbids that the app lets through is a failure (a broken guard)
+    out = _probe(FakeApp(user_write=200), expect=_expect())
+    assert not out["passed"] and any("the permission model says 403" in f for f in out["failures"])
+    # a create the model allows must work for that role
+    out = _probe(FakeApp(user_write=403), expect=_expect(create="allowed"))
+    assert any("POST /api/teams as the signed-up user returned 403, the permission model says 2xx" in f
+               for f in out["failures"])
+
+
+def test_a_read_the_model_denies_must_answer_403():
+    assert _probe(FakeApp(user_list=403), expect=_expect(read="denied"))["passed"]
+    out = _probe(FakeApp(user_list=200), expect=_expect(read="denied"))
+    assert not out["passed"] and "may not read" in out["failures"][0]
+
+
+def test_public_reads_and_forms_work_without_a_token_and_no_sign_up_on_a_public_site():
+    app = FakeApp(public={"/api/teams": 200, "/api/tasks": 401})
+    out = _probe(app, expect=_expect(read="public", create="public", signup_open=False))
+    assert not out["authenticated"] and {p["path"]: p["status"] for p in out["public"]} == {
+        "/api/teams": 200, "/api/tasks": 401}
+    assert any("public route GET /api/tasks returned 401" in f for f in out["failures"])
+    assert not any(c[1] == "/api/auth/register" for c in app.calls)
 
 
 def test_public_routes_must_answer_200_without_a_token():
@@ -128,6 +154,7 @@ def test_public_routes_must_answer_200_without_a_token():
 
 
 def test_public_route_matching_a_spec_list_is_probed_where_the_backend_mounts_it():
+    assert pa.public_get_paths([["GET", "/tasks"], ["POST", "/api/contact"]], ["/api/tasks"]) == ["/api/tasks"]
     assert pa.public_get_paths(["/tasks/*", "GET /api/teams", "POST /x", "/items/{id}"],
                                ["/api/tasks", "/api/teams"]) == ["/api/tasks", "/api/teams"]
 

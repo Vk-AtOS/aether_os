@@ -3,11 +3,12 @@
 Run a39aae26 logged in a user and got 403 on GET /api/teams, /api/members and /api/tasks, yet the probe reported no
 failure: only a 5xx or 404 counted. A user who signs up and cannot read any list does not have a working app. So:
 
-  * with a user token, a list endpoint must answer 2xx. 401 means the app rejected its own token. 403 is accepted
-    only where the spec says that user may not read that entity: `expected_access` ({entity name or table: bool})
-    when the context carries it (KAN-279 unifies the permission source), else the permission model's entry for the
-    role a self-registered user gets ("user", phases/p04a_backend_codegen/templates_auth.py), else "may read";
-  * a public route the spec declares (context public_routes) must answer 200 WITHOUT a token;
+  * the signed-up user's expectations come from the app's ONE permission source (stages/s07_healing/expected_access:
+    core/codegen/permissions.role_model + the app shape's access policy, the functions the generators use): a read the
+    sign-up role may do must answer 2xx (401 = the app rejects its own token, 403 = a broken guard), one it may not
+    must answer 403, a create it may / may not do must answer 2xx / 403, and an update or delete it may not do must
+    answer 403 on a row the admin created;
+  * a public route (access policy "public", or context public_routes) must answer 2xx WITHOUT a token;
   * the bootstrap admin (ADMIN_EMAIL / ADMIN_PASSWORD the probe started the app with) must get 2xx on every list
     and complete one create + read-back round trip per entity, the body built from the app's OpenAPI schema
     (core/verify/openapi_samples) or, without one, from the IR fields. Update and delete are tried once on the
@@ -27,8 +28,6 @@ logger = logging.getLogger(__name__)
 
 Sender = Callable[[str, str, Optional[Any], Optional[Dict[str, str]]], Awaitable[Tuple[int, Any]]]
 
-# The role the generated auth router gives every self-registered account (templates_auth.register).
-SELF_REGISTERED_ROLE = "user"
 _API_PREFIX = re.compile(r"^/api(/v\d+)?(?=/|$)")
 
 
@@ -36,26 +35,12 @@ def _bare(path: str) -> str:
     return _API_PREFIX.sub("", path.rstrip("/")) or "/"
 
 
-def default_user_may_read(entity: Dict[str, Any], expected_access: Optional[Dict[str, Any]],
-                          permission_model: Optional[Dict[str, Any]]) -> bool:
-    """Whether a self-registered, logged-in user is expected to read this entity's list."""
-    keys = {str(entity.get("name") or ""), str(entity.get("table") or "")}
-    for k, v in (expected_access or {}).items():
-        if str(k) in keys or str(k).lower() in {x.lower() for x in keys}:
-            return bool(v.get("read", v.get("default_user", True))) if isinstance(v, dict) else bool(v)
-    perms = (permission_model or {}).get("permissions") if isinstance(permission_model, dict) else None
-    if isinstance(perms, dict):
-        role = next((v for k, v in perms.items() if str(k).lower() == SELF_REGISTERED_ROLE), None)
-        if isinstance(role, dict):
-            actions = next((v for k, v in role.items() if str(k) in keys or k == "*"), [])
-            return any(str(a).lower() in ("read", "list", "*") for a in actions or [])
-    return True
-
-
 def public_get_paths(public_routes: Any, list_paths: List[str]) -> List[str]:
     """Concrete GET paths for the spec's declared public routes ('/p', 'GET /p', '/p/*'), mounted like the lists."""
     out: List[str] = []
     for entry in public_routes or []:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:      # p04a's PUBLIC_ROUTES: [method, path]
+            entry = f"{entry[0]} {entry[1]}"
         if not isinstance(entry, str) or not entry.strip():
             continue
         meth, _, pat = entry.strip().rpartition(" ")
@@ -226,8 +211,10 @@ async def _status(send: Sender, method: str, url: str, body: Any, hdr: Dict[str,
 
 
 async def probe_admin(base_url: str, send: Sender, admin: Optional[Dict[str, str]],
-                      entities: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The bootstrap admin reads every list (2xx) and round-trips one row per entity. failures: why not."""
+                      entities: List[Dict[str, Any]], user_token: str = "",
+                      expect: Optional[Dict[str, Dict[str, str]]] = None) -> Dict[str, Any]:
+    """The bootstrap admin reads every list (2xx) and round-trips one row per entity; then, on those rows, the
+    signed-up user's and the visitor's writes are checked against `expect` (expected_access.derive). failures: why."""
     out: Dict[str, Any] = {"authenticated": False, "checks": [], "round_trips": [], "failures": []}
     token, why = await admin_token(base_url, send, admin)
     if not token:
@@ -258,8 +245,59 @@ async def probe_admin(base_url: str, send: Sender, admin: Optional[Dict[str, str
             pending.remove(e)
         if not pending:
             break
+    out["user_writes"] = await _user_writes(base_url, send, entities, spec, created, user_token, expect or {})
+    out["failures"] += [w["failure"] for w in out["user_writes"] if w.get("failure")]
     for rec in reversed(out["round_trips"]):  # children before parents: a delete must not fail on a foreign key
         if rec.get("item_url"):
             rec["delete_status"] = await _status(send, "DELETE", rec.pop("item_url"), None, hdr)
     out["failures"] += [f"round trip {r['entity']}: {r.get('reason')}" for r in out["round_trips"] if not r["ok"]]
+    return out
+
+
+def _check(method: str, path: str, who: str, want: str, status: Optional[int]) -> Dict[str, Any]:
+    """One write expectation: want "2xx" or "403"."""
+    rec: Dict[str, Any] = {"method": method, "path": path, "as": who, "want": want, "status": status}
+    ok = status is not None and (200 <= status < 300 if want == "2xx" else status == 403)
+    if not ok:
+        rec["failure"] = f"{method} {path} as {who} returned {status if status is not None else 'no answer'}, the " \
+                         f"permission model says {want}"
+    return rec
+
+
+async def _user_writes(base_url: str, send: Sender, entities: List[Dict[str, Any]], spec: Optional[dict],
+                       created: Dict[str, Any], user_token: str, expect: Dict[str, Dict[str, str]]) -> List[Dict]:
+    """Writes of the signed-up user (token) and of a visitor (no token) against what the model says they may do.
+
+    An allowed update/delete is not sent: it would change the admin's rows the other checks read.
+    """
+    from aether_os.stages.s07_healing.expected_access import ALLOWED, DENIED, PUBLIC
+
+    out: List[Dict[str, Any]] = []
+    hdr = {"Authorization": f"Bearer {user_token}"} if user_token else None
+    for e in entities:
+        acc = expect.get(e["name"]) or {}
+        path = f"/api/{e['table']}"
+        post_path = _openapi_path(spec, path, "post", item=False) or path
+        body = body_for(spec, post_path, "post") if spec else _ir_body(e)
+        if isinstance(body, dict):
+            body.update(_ref_overrides(e, created, body))
+        if acc.get("create") == PUBLIC:
+            out.append(_check("POST", path, "a visitor (no token)", "2xx",
+                              await _status(send, "POST", f"{base_url}{post_path}", body, {})))
+        if not hdr:
+            continue
+        if acc.get("create") in (ALLOWED, DENIED):
+            want = "2xx" if acc["create"] == ALLOWED else "403"
+            out.append(_check("POST", path, "the signed-up user", want,
+                              await _status(send, "POST", f"{base_url}{post_path}", body, hdr)))
+        rid = created.get(e["name"])
+        if rid is None:
+            continue
+        item = f"{path.rstrip('/')}/{rid}"
+        if acc.get("update") == DENIED:
+            out.append(_check("PATCH", item, "the signed-up user", "403",
+                              await _status(send, "PATCH", f"{base_url}{item}", {}, hdr)))
+        if acc.get("delete") == DENIED:
+            out.append(_check("DELETE", item, "the signed-up user", "403",
+                              await _status(send, "DELETE", f"{base_url}{item}", None, hdr)))
     return out

@@ -45,7 +45,9 @@ from typing import Any, Dict, List, Optional
 
 from aether_os.core.run_app import safe_fs
 from aether_os.core.verify.requirement_coverage import coverage_for_run
-from aether_os.core.verify.run_spec import spec_entities
+from aether_os.core.codegen.entities import normalise_entities
+from aether_os.core.verify.run_spec import load_domain_ir, spec_entities
+from aether_os.stages.s07_healing.expected_access import derive as derive_access
 from aether_os.phases.base import GateOutcome, PhaseBase, TaskResult
 from aether_os.stages.s07_healing.run_verdict import decide, httpx_sender, probe_endpoints
 
@@ -169,16 +171,17 @@ async def _live_checks(phase_input: Any, memory_ctx: List[Dict], output_dir: Pat
                        admin: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Called by the probe while the app runs on `port`: spec'd endpoints first, then perf + a11y + e2e.
 
-    The access expectations come from the run context: expected_access (when a stage provides it), the
-    permission model and the spec's public_routes (stages/s07_healing/probe_access.py).
+    The access expectations come from the app's one permission source (stages/s07_healing/expected_access.py), an
+    optional expected_access override and p04a's public_routes.
     """
     from aether_os.core.sandbox import phase_exec
 
     ctx = phase_input.input_data or {}
-    endpoints = await probe_endpoints(
-        phase_exec.app_url(port), spec_entities(ctx), httpx_sender, secrets.token_urlsafe(16), admin=admin,
-        public_routes=ctx.get("public_routes"), expected_access=_dict_or_none(ctx.get("expected_access")),
-        permission_model=_dict_or_none(ctx.get("permission_model")))
+    entities = spec_entities(ctx)
+    ents = [e for e in normalise_entities(entities, drop_auth_user=True) if e.get("table")]
+    expect = derive_access(ctx, load_domain_ir(ctx), ents, _dict_or_none(ctx.get("expected_access")))
+    endpoints = await probe_endpoints(phase_exec.app_url(port), entities, httpx_sender, secrets.token_urlsafe(16),
+                                      admin=admin, public_routes=ctx.get("public_routes"), expect=expect)
     return {"endpoints": endpoints, "tests": await _run_live_tests(phase_input, memory_ctx, output_dir, port)}
 
 
