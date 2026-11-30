@@ -34,11 +34,13 @@ def run_script(app, body: str, env_extra=None, timeout=120):
 def test_no_permissions_means_the_default_role_model_not_allow_all(tmp_path, monkeypatch, use_ir):
     # Decision D1: an IR / permission model with NO permissions let every signed-in user do everything (a fresh
     # registrant deleted rows). Now: admin everything, member/user read+create+update, delete admin only.
+    # KAN-279: self-registration gets the least-privileged role of that model (viewer: read only); the admin
+    # assigns member/user for write access.
     monkeypatch.setenv("ENVIRONMENT", "test")
     _, app = generate(tmp_path, domain="crm", use_ir=use_ir, monkeypatch=monkeypatch, ir_override={**IR, "permissions": []})
     r = run_app(app, "customers,invoices")
     for ent in ("customers", "invoices"):
-        assert r[f"user_list_{ent}"] == 200 and r[f"user_create_{ent}"] == 201, (ent, r)
+        assert r[f"user_list_{ent}"] == 200 and r[f"user_create_{ent}"] == 403, (ent, r)
         assert r[f"user_delete_{ent}"] == 403 and r[f"admin_delete_{ent}"] == 204, (ent, r)
 
 

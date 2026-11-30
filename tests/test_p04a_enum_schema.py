@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from aether_os.core.domain_ir import DomainIR, IREntity, IRField
 from aether_os.phases.p04a_backend_codegen.ir_generators import generate_schemas_py
-from tests.test_p04a_generated_backend import generate
+from aether_os.tests.test_p04a_generated_backend import generate
 
 TASK_IR = {
     "domain": "general", "app_name": "Tracker",

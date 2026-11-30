@@ -23,6 +23,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from aether_os.core.codegen.permissions import normalise_permissions
+
 
 # ---------------------------------------------------------------------------
 # Universal Aether Type System
@@ -236,6 +238,9 @@ class DomainIR:
     integrations: list[IRIntegration] = field(default_factory=list)
     clarifying_questions: list[IRClarifyingQuestion] = field(default_factory=list)
     clarifications: dict[str, str] = field(default_factory=dict)  # answers to clarifying questions (orchestrator/clarifying.py)
+    # KAN-263: what kind of app this is and who may do what (core/codegen/app_shape.py). "" = the login-gated default.
+    app_shape: str = ""
+    access_policy: dict[str, dict[str, Any]] = field(default_factory=dict)  # entity -> action -> public|authenticated|[roles]
     validated: bool = False
     ir_version: str = "1.0"
 
@@ -272,7 +277,9 @@ class DomainIR:
         ]
         ir.relationships = [IRRelationship(**r) for r in d.get("relationships", [])]
         ir.business_rules = [IRBusinessRule(**r) for r in d.get("business_rules", [])]
-        ir.permissions = [IRPermission(**p) for p in d.get("permissions", [])]
+        # KAN-279: rows with other key names or empty values are normalised or dropped, never kept empty.
+        _rows, _ = normalise_permissions(d.get("permissions") or [], d.get("entities") or [])
+        ir.permissions = [IRPermission(role=p["role"], entity=p["entity"], actions=p["actions"]) for p in _rows]
         ir.workflows = [
             IRWorkflow(
                 name=w["name"], trigger=w.get("trigger", ""), entity=w.get("entity", ""),
@@ -285,6 +292,8 @@ class DomainIR:
         ir.integrations = [IRIntegration(**i) for i in d.get("integrations", [])]
         ir.clarifying_questions = [IRClarifyingQuestion(**q) for q in d.get("clarifying_questions", [])]
         ir.clarifications = dict(d.get("clarifications") or {})
+        ir.app_shape = str(d.get("app_shape") or "")
+        ir.access_policy = dict(d.get("access_policy") or {})
         return ir
 
     # -----------------------------------------------------------------------

@@ -8,8 +8,8 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TOP = {"core", "stages", "phases", "orchestrator", "gateway", "agents", "prime", "integrations"}
-SCAN = ["core", "stages", "phases", "orchestrator", "gateway", "agents", "prime", "integrations"]
+TOP = {"core", "stages", "phases", "orchestrator", "gateway", "agents", "prime", "integrations", "tests"}
+SCAN = ["core", "stages", "phases", "orchestrator", "gateway", "agents", "prime", "integrations", "tests"]
 
 
 def _guarded_ids(tree: ast.AST) -> set:

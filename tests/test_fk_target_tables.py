@@ -16,7 +16,7 @@ from aether_os.core.domain_ir import DomainIR, IREntity, IRField
 from aether_os.phases.p02b_domain_ir.validator import validate_domain_ir
 from aether_os.phases.p04a_backend_codegen.ir_generators import generate_models_py
 from aether_os.phases.p05_frontend.ir_generators import generate_ir_entity_page, ir_to_p05_entities
-from tests.test_p04a_generated_backend import generate
+from aether_os.tests.test_p04a_generated_backend import generate
 
 F = IRField
 # entity -> its real table; the naive plural differs for most of them (support_staffs, persons, status ...)

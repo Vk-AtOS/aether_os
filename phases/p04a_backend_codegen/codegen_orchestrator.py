@@ -293,6 +293,8 @@ def run_ir_fastpath(
     project_name: str,
     multi_tenancy: bool,
     entities: List[Dict[str, Any]],
+    access_policy: Dict[str, Any] | None = None,
+    roles_model: Dict[str, Any] | None = None,
 ) -> Tuple[str, str, str, str, List[Dict[str, Any]]]:
     """Generate models, schemas, stats, seed, and CRUD from domain_ir.json.
 
@@ -311,6 +313,8 @@ def run_ir_fastpath(
             return models_code, schemas_code, crud_code, seed_code, entities
         for _note in canonical_refs(_ir.entities):   # FK refs name the entity's class (its table is looked up)
             logger.info("[p04a] FK reference normalised: %s", _note)
+        if access_policy is not None:      # schemas (PublicCreate) and crud must read the same policy (KAN-263)
+            _ir.access_policy = access_policy
 
         # Pass domain so money/PHI constraints flow into generated column types.
         models_code = _ir_to_models(_ir, domain=domain, multi_tenancy=multi_tenancy)
@@ -364,6 +368,8 @@ def run_ir_fastpath(
             _ir,
             workflow_transitions=_workflow_transitions or None,
             multi_tenancy=multi_tenancy,
+            access_policy=access_policy,
+            roles=roles_model,
         )
 
     except Exception as _ir_exc:

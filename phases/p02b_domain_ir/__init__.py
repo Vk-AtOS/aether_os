@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from aether_os.core.codegen.app_shape import ZERO_ENTITY_SHAPES
 from aether_os.phases.base import PhaseBase, TaskResult, GateOutcome
 
 
@@ -22,6 +23,6 @@ class DomainIRSupervisor(PhaseBase):
         if not ir_path:
             return GateOutcome(passed=False, issues=["domain_ir.json not written"], confidence=0.0)
         entity_count = result.metadata.get("entity_count", 0)
-        if entity_count == 0:
+        if entity_count == 0 and result.metadata.get("app_shape") not in ZERO_ENTITY_SHAPES:
             return GateOutcome(passed=False, issues=["No entities extracted"], confidence=0.2)
         return GateOutcome(passed=True, issues=[], confidence=result.confidence)

@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_password_hash, password_problem, require_role
+from roles import DEFAULT_ROLE, normalise_role
 from database import get_db
 from models import User
 
@@ -33,7 +34,7 @@ class UserCreate(BaseModel):
     model_config = ConfigDict(extra="ignore")
     email: str
     password: str
-    role: str = "user"
+    role: str = DEFAULT_ROLE
     is_active: bool = True
     full_name: Optional[str] = None
 
@@ -78,10 +79,11 @@ async def _load(db: AsyncSession, admin: dict, user_id: int):
 
 
 def _check_role(role: str) -> str:
-    role = (role or "").strip()
-    if not role or len(role) > 50:
-        raise HTTPException(status_code=422, detail="role must be 1-50 characters")
-    return role
+    # Only a role of this app's model (roles.py): a guard can only name roles an admin is able to assign (KAN-279).
+    try:
+        return normalise_role(role)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 def _check_password(pw: str) -> str:
