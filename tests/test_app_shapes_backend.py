@@ -12,7 +12,7 @@ import ast
 import pytest
 
 from aether_os.core.codegen.app_shape import default_access_policy
-from tests.test_p04a_agent_and_enum_backends import build, run_in_app
+from aether_os.tests.test_p04a_agent_and_enum_backends import build, run_in_app
 
 
 def _f(name, type_="string", **kw):

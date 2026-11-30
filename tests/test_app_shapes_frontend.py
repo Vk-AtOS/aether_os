@@ -17,7 +17,7 @@ import pytest
 
 from aether_os.core.codegen.app_shape import default_access_policy
 from aether_os.core.domain_ir import DomainIR, IREntity, IRField
-from tests.test_p05_generated_frontend import build_frontend
+from aether_os.tests.test_p05_generated_frontend import build_frontend
 
 F = IRField
 SPECS = {
