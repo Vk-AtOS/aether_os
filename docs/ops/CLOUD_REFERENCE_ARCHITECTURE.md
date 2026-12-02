@@ -47,7 +47,7 @@ flowchart LR
 | Load balancers | ALB (app) + ALB (preview, wildcard cert) | Application Gateway or Container Apps ingress (two hostnames) | Preview hosts must never share the app origin |
 | API (gateway) | ECS Fargate service, 2+ tasks, autoscale on CPU and request count | Container Apps app, min 2 replicas | Stateless; state is in Postgres/Redis/object store |
 | Pipeline workers | today the queue consumer runs inside each API task (`core/queue/pipeline_consumer.py`, `PIPELINE_MAX_CONCURRENT` per task); a separate worker service is a later split | same | Scale API tasks on CPU now, on queue depth once load is known; bulkhead per job class (KAN-49) |
-| Velaris API | Fargate service, 1 task per organisation, internal only | Container App, internal ingress | One organisation per deployment (`VELARIS_ORG`); 1 worker (see `velaris_knackforge/deploy/README.md`) |
+| Velaris API | Fargate service, 1 task per organisation, internal only | Container App, internal ingress | One organisation per deployment (`VELARIS_ORG`); 1 worker (see `velaris/deploy/README.md`) |
 | Velaris public app | second Fargate service behind the app ALB path rules | second Container App | Public surface 8731 only |
 | Sandbox runners | EC2 Auto Scaling group (Docker, no instance profile, egress blocked by security group) | VM scale set, NSG denies egress | Private subnet, only the pipeline workers and preview servers reach them |
 | Postgres | RDS PostgreSQL 15, Multi-AZ, encrypted, 7-35 day PITR | Azure Database for PostgreSQL Flexible Server, zone-redundant HA, PITR | `org_id`-first indexes already in the schema; PgBouncer optional |
@@ -90,7 +90,7 @@ per-org API keys, ledger chains per organisation. The infrastructure adds:
   (`scripts/db_backup.sh`).
 * Ledger: the hash-chained audit ledger lives in Postgres; the **signed checkpoints** are copied to a bucket in a different
   account/subscription with object lock, so tampering with Postgres cannot also rewrite its own proof (KAN-51).
-* Velaris data volume: snapshot schedule + the backup script in `velaris_knackforge/deploy/backup`.
+* Velaris data volume: snapshot schedule + the backup script in `velaris/deploy/backup`.
 * Redis holds the access-token revocation list and security counters. While it is unreachable every authenticated request is
   refused (503, fail closed), so run it with a replica and automatic failover; if its data is lost, revoked tokens are valid again
   until they expire, so rotate the signing key (see the runbook "Redis").

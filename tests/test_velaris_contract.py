@@ -14,8 +14,7 @@ from pathlib import Path
 
 import pytest
 
-CANDIDATES = [os.environ.get("VELARIS_REPO", ""), "/Users/apple/Desktop/wt2/int/velaris_knackforge",
-              str(Path(__file__).resolve().parents[2] / "velaris_knackforge")]
+CANDIDATES = [os.environ.get("VELARIS_REPO", ""), str(Path(__file__).resolve().parents[2] / "velaris")]
 REPO = next((Path(c) for c in CANDIDATES if c and (Path(c) / "velaris/api/allowlist.py").is_file()), None)
 pytestmark = pytest.mark.skipif(REPO is None, reason="no Velaris checkout (set VELARIS_REPO)")
 

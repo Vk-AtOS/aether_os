@@ -7,7 +7,7 @@ Date: 15 Nov 2026. Nobody edited Confluence. This file lists what the lead shoul
 | Repo | Path | Branch | Commit |
 | --- | --- | --- | --- |
 | AetherOS | /Users/apple/Desktop/wt3/a_docs/aether_os | r3/a_docs (off r2/int) | e5c23fd |
-| Velaris | /Users/apple/Desktop/wt2/int/velaris_knackforge | r2/int | b8ebe7f |
+| Velaris | /Users/apple/Desktop/wt2/int/velaris | r2/int | b8ebe7f |
 
 ## Method
 
@@ -81,7 +81,7 @@ What the old description said about the live router is now also wrong for this p
 
 Verdict: verified line present: no. Last line of the page: "## Child pages" (a heading; the last text line is the row "| [Agent: VPSE\_SCENARIO](...) | Safe-formula what-if recomputation of outcomes. |"). Claims checked 155 (133 table rows plus 22 statements), wrong 10, partly wrong 5.
 
-Code folder: `/Users/apple/Desktop/wt2/int/velaris_knackforge/departments/_ai_core/` (133 agent folders; each has `main.py` and `manifest.json`).
+Code folder: `/Users/apple/Desktop/wt2/int/velaris/departments/_ai_core/` (133 agent folders; each has `main.py` and `manifest.json`).
 
 What I checked: every table row against the agent's module docstring and manifest description (read for all 133), the allow-list, tests, and the "open gaps" against the code of the named agents. I ran the inventory classifier (`velaris/agents/inventory.py`) over all 133 `main.py` files. I read the full code of ORCHESTRIX, SCHEDULON, STRATEGOS, SELF_HISTORY, VCAS_CORE, MCD, AGENT_EVOLUTION, CRK_INTENT and COHERENCE_SYNC_CORE. For the other agents I compared the page row with the docstring, which the 14 Nov doc round wrote from the code; a row can still differ from a code body I did not read.
 

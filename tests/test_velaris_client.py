@@ -15,7 +15,7 @@ from aether_os.core.velaris import client as vc
 from aether_os.core.velaris.client import Identity, VelarisUnavailable, sign_request
 from aether_os.core.velaris.roles import MAY_ACT, VELARIS_ROLES, velaris_roles
 
-VELARIS_REPO = Path(__file__).resolve().parents[2] / "Knackforge" / "velaris_knackforge"
+VELARIS_REPO = Path(os.environ.get("VELARIS_REPO") or Path(__file__).resolve().parents[2] / "velaris")
 SECRET = b"s" * 40
 KEY = Ed25519PrivateKey.generate()
 OWNER = Identity("u1", "org_a", "owner")

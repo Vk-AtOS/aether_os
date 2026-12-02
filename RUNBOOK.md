@@ -276,7 +276,8 @@ Owner steps (needs DNS + a certificate, nothing here does that for you):
 1. DNS A/AAAA for the public host (for example `careers.<your-domain>`), then `certbot certonly --nginx -d <host>`.
 2. Put the Velaris environment in `/etc/velaris/public.env` (mode 0600): `VELARIS_DATA`, `VELARIS_PUBLIC_CORS_ORIGINS`
    (the careers site origins), plus the Velaris secrets. The unit sets `VELARIS_PUBLIC_TRUST_PROXY=1` (exactly one proxy).
-3. `bash deploy/velaris_public_setup.sh <host>` (installs site + unit, runs `nginx -t`, reloads).
+3. `bash deploy/velaris_public_setup.sh <host>` (installs site + unit, runs `nginx -t`, reloads). The unit expects the
+   Velaris checkout and its `venv` at `/opt/velaris`.
 4. `bash scripts/velaris_public_smoke.sh https://<host>`: the four prefixes reach the app, `/agents`, `/flows`, `/chat`,
    `/mail`, `/control`, `/hr`, `/metrics`, `/docs` and `/` answer 404.
 
