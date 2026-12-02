@@ -272,7 +272,7 @@ services:
   # ── Velaris (OPTIONAL: docker compose --profile velaris up) ──────────────────
   # One deployment serves one organisation (VELARIS_ORG = the AetherOS organisation id). The API (8730) is never published:
   # only the api service above reaches it, over the compose network. The public app (8731) is published on loopback only,
-  # for nginx (velaris_knackforge/deploy/nginx). Build the image there: docker build -f deploy/Dockerfile -t velaris:local .
+  # for nginx (velaris/deploy/nginx). Build the image there: docker build -f deploy/Dockerfile -t velaris:local .
   # Owner steps once (never automatic):
   #   mkdir -p secrets && openssl genpkey -algorithm ED25519 -out secrets/velaris_identity.pem
   #   openssl pkey -in secrets/velaris_identity.pem -pubout -out secrets/velaris_identity.pub.pem

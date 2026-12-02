@@ -12,7 +12,7 @@ One company-running system made of three products on one foundation.
 | Product | Job | Lives in |
 |---|---|---|
 | **AetherOS** | Software factory: turns a request into a tested, secured, deployable application | this repo |
-| **Velaris** | Operations platform: people, finance, projects, knowledge, access | `Knackforge/velaris_knackforge` |
+| **Velaris** | Operations platform: people, finance, projects, knowledge, access | `velaris` |
 | **Prime** | Central brain: acts for absent people inside written, time-limited delegations | `prime/` in this repo |
 
 Rules that hold everywhere:

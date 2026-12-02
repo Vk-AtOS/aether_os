@@ -4,7 +4,7 @@ Status: PREPARED, NOT EXECUTED. Written 16 Nov 2026 from the code and scripts on
 
 Everything marked OWNER is on the owner register, Jira KAN-204 (A to E in brackets). Do the steps in order. Do not skip a verification: each one ends with the exact output to expect.
 
-Two repositories: AetherOS (`aether_os`) and Velaris (`velaris_knackforge`). Both are on branch `r3/int` and are not pushed. Velaris serves one organisation per deployment (`VELARIS_ORG` equals the AetherOS organisation id).
+Two repositories: AetherOS (`aether_os`) and Velaris (`velaris`). Both are on branch `r3/int` and are not pushed. Velaris serves one organisation per deployment (`VELARIS_ORG` equals the AetherOS organisation id).
 
 ## 0. Inputs the owner must provide first (KAN-204)
 

@@ -6,12 +6,12 @@ After=network.target
 Type=simple
 User=velaris
 Group=velaris
-WorkingDirectory=/home/velaris_knackforge
+WorkingDirectory=/opt/velaris
 # VELARIS_DATA, VELARIS_PUBLIC_CORS_ORIGINS and the Velaris secrets live in this file (mode 0600, owner velaris).
 EnvironmentFile=/etc/velaris/public.env
 # Exactly one proxy (nginx) sits in front: the app trusts its X-Forwarded-For (velaris/api/public.py).
 Environment=VELARIS_PUBLIC_TRUST_PROXY=1
-ExecStart=/home/velaris_knackforge/venv/bin/python3.11 -m velaris.api.public
+ExecStart=/opt/velaris/venv/bin/python3.11 -m velaris.api.public
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
